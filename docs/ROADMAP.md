@@ -106,6 +106,8 @@ Stage 2 of the plan. First contact with real hardware: MSI Prestige 14 AI Studio
 
 **25 Nov 2026:** the image now keeps the NVIDIA drivers from loading. `perkinsos-report` writes what the machine is and what works to one file. The image was rebuilt and boots in QEMU; that build does not have the report, theme or crash recovery yet, so build again before writing it to a stick.
 
+**On hold (9 Dec 2026):** no 32 GB stick to hand until the end of December. Work continues in QEMU. The image was rebuilt from commit `6b62c76`, so it now has the report, theme and crash recovery, and `distro/usb.sh test` passes on it (login screen, cockpit, network). `usb.sh build` now starts from a new VM each time: the old one has no ssh after a build, so building again failed. The steps for the day the stick arrives are in [FIRST-BOOT.md](FIRST-BOOT.md).
+
 ### M5. Install it beside Windows (M)
 
 Stage 3.
