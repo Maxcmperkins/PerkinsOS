@@ -58,7 +58,12 @@ type_text() {
 }
 
 build() {
-	[ -e "$VM/disk.qcow2" ] || distro/vm.sh create
+	# Always start from a new VM. A finished build (and one that failed
+	# late) has switched off ssh and passwordless sudo in its VM, so this
+	# script cannot get back in to build on it.
+	running && kill "$(cat "$VM/qemu.pid")"
+	rm -rf "$VM"
+	distro/vm.sh create
 	HEADLESS=1 distro/vm.sh start
 	distro/vm.sh install
 	distro/vm.sh ssh "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q $HARDWARE &&
