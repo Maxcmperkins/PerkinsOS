@@ -108,6 +108,7 @@ struct model_pose {
 	double focal;
 	double screen_x, screen_y;
 	double glow;   /* brightness of the exhaust, around 1.0 */
+	double flame;  /* length of the afterburner flame, around 1.0 */
 };
 
 /* Load the aircraft. Call once before model_draw(). An

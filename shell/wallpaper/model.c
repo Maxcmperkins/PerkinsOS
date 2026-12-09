@@ -65,7 +65,7 @@ struct mesh {
 	int vertex_count;
 	int *triangles; /* three vertex numbers per triangle */
 	int triangle_count;
-	/* Where the engine exhausts are, for the glow drawn over the top. */
+	/* Where the engine exhausts are, for the afterburner flames. */
 	struct vec3 nozzles[2];
 	float nozzle_radius;
 	struct vec3 tips[2]; /* the left and right wing tips */
@@ -355,36 +355,133 @@ static void fill_triangle(const struct shaded *v0, const struct shaded *v1,
 	}
 }
 
-/* Add a soft orange halo of hot gas round an exhaust, straight into the
- * frame. It brightens what is already there (the colours are added), and
- * fades from the centre to nothing at `radius`. */
-static void draw_halo(uint32_t *frame, int stride_pixels, int frame_width,
-		int frame_height, int cx, int cy, int radius, int strength) {
+/* ---- the afterburners ----
+ *
+ * An afterburner sprays fuel into the exhaust and lights it, and the flame
+ * runs on for some metres behind the engine. It is drawn as a row of soft
+ * discs along the line of the jet's tail, close enough to blur into one
+ * shape. Each is faint; where they overlap, they build up. */
+#define PLUME_STEPS 28
+#define PLUME_LENGTH 6.0f   /* metres */
+#define PLUME_INSET 0.25f   /* the fire starts just inside the nozzle */
+#define DIAMOND_SPACING 1.3f
+
+/* Mix a soft disc of one colour into the frame. Mixing rather than adding:
+ * the cloud behind is nearly white, and adding to white shows nothing.
+ * `strength` is how much of the colour is used at the middle, 0 to 1. The
+ * middle and radius need not be whole pixels, so that a small disc glides
+ * instead of jumping from pixel to pixel. */
+static void draw_disc(uint32_t *frame, int stride_pixels, int frame_width,
+		int frame_height, float cx, float cy, float radius, float strength,
+		int red, int green, int blue) {
 	if (radius < 1) {
-		return;
+		radius = 1;
 	}
-	int radius2 = radius * radius;
-	for (int y = cy - radius; y <= cy + radius; y++) {
-		if (y < 0 || y >= frame_height) {
-			continue;
-		}
+	int from_x = (int)floorf(cx - radius), to_x = (int)ceilf(cx + radius);
+	int from_y = (int)floorf(cy - radius), to_y = (int)ceilf(cy + radius);
+	if (from_x < 0) from_x = 0;
+	if (from_y < 0) from_y = 0;
+	if (to_x > frame_width - 1) to_x = frame_width - 1;
+	if (to_y > frame_height - 1) to_y = frame_height - 1;
+	for (int y = from_y; y <= to_y; y++) {
 		uint32_t *row = frame + (size_t)y * stride_pixels;
-		for (int x = cx - radius; x <= cx + radius; x++) {
-			int distance2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-			if (x < 0 || x >= frame_width || distance2 >= radius2) {
+		float dy = y + 0.5f - cy;
+		for (int x = from_x; x <= to_x; x++) {
+			float dx = x + 0.5f - cx;
+			/* 1 in the middle, 0 at the edge. */
+			float inside = 1 - (dx * dx + dy * dy) / (radius * radius);
+			if (inside <= 0) {
 				continue;
 			}
-			/* 256 at the centre down to 0 at the edge, squared so most
-			 * of the light is near the middle. */
-			int falloff = (radius2 - distance2) * 256 / radius2;
-			int amount = (falloff * falloff >> 8) * strength >> 8;
+			/* Even across the middle, soft only towards the edge. */
+			inside = inside > 0.5f ? 1 : inside * 2;
+			int amount = (int)(inside * strength * 256);
+			int keep = 256 - amount;
 			uint32_t c = row[x];
-			int r = (int)((c >> 16) & 255) + (255 * amount >> 8);
-			int g = (int)((c >> 8) & 255) + (150 * amount >> 8);
-			int b = (int)(c & 255) + (60 * amount >> 8);
-			row[x] = 0xff000000u | ((uint32_t)clamp_byte(r) << 16) |
-				((uint32_t)clamp_byte(g) << 8) | clamp_byte(b);
+			int r = ((int)((c >> 16) & 255) * keep + red * amount) >> 8;
+			int g = ((int)((c >> 8) & 255) * keep + green * amount) >> 8;
+			int b = ((int)(c & 255) * keep + blue * amount) >> 8;
+			row[x] = 0xff000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 		}
+	}
+}
+
+/* The colour of the flame, s of the way along it: nearly white where it is
+ * hottest, yellow, orange, then a faint violet. */
+static void flame_colour(float s, int *red, int *green, int *blue) {
+	static const struct { float at; int r, g, b; } stops[] = {
+		{ 0.00f, 255, 238, 190 },
+		{ 0.18f, 255, 200,  90 },
+		{ 0.45f, 255, 128,  32 },
+		{ 0.75f, 238,  88,  50 },
+		{ 1.00f, 150,  90, 190 },
+	};
+	int i = 0;
+	while (i < 3 && s > stops[i + 1].at) {
+		i++;
+	}
+	float k = (s - stops[i].at) / (stops[i + 1].at - stops[i].at);
+	*red = (int)(stops[i].r + k * (stops[i + 1].r - stops[i].r));
+	*green = (int)(stops[i].g + k * (stops[i + 1].g - stops[i].g));
+	*blue = (int)(stops[i].b + k * (stops[i + 1].b - stops[i].b));
+}
+
+/* One engine's flame. `nozzle` is in the model's own coordinates. The far
+ * end of the flame is the end nearest us, so it is drawn last. */
+static void draw_plume(const struct vec3 *nozzle, float nozzle_radius,
+		const float rotation[9], const struct model_pose *pose,
+		uint32_t *frame, int stride_pixels, int frame_width, int frame_height) {
+	const struct vec3 fire = vec(nozzle->x, nozzle->y, nozzle->z + PLUME_INSET);
+	const struct vec3 *p = &fire;
+	float x = rotation[0] * p->x + rotation[1] * p->y + rotation[2] * p->z + (float)pose->x;
+	float y = rotation[3] * p->x + rotation[4] * p->y + rotation[5] * p->z + (float)pose->y;
+	float z = rotation[6] * p->x + rotation[7] * p->y + rotation[8] * p->z + (float)pose->z;
+	if (z < 1) {
+		return; /* beside or behind the camera */
+	}
+	float length = PLUME_LENGTH * (float)pose->flame;
+	float brightness = (float)pose->glow;
+
+	/* Inside the nozzle, lit by the fire: orange round a pale middle. */
+	float near_scale = (float)pose->focal / z;
+	float nx = (float)pose->screen_x + near_scale * x;
+	float ny = (float)pose->screen_y - near_scale * y;
+	draw_disc(frame, stride_pixels, frame_width, frame_height, nx, ny,
+		near_scale * nozzle_radius, 0.75f * brightness, 255, 120, 28);
+	draw_disc(frame, stride_pixels, frame_width, frame_height, nx, ny,
+		near_scale * nozzle_radius * 0.75f, 0.80f * brightness, 255, 214, 130);
+
+	for (int i = 0; i < PLUME_STEPS; i++) {
+		float s = (float)i / (PLUME_STEPS - 1); /* 0 nozzle, 1 tip */
+		float reach = length * s;
+		/* The third column of the rotation is where the model's forward
+		 * direction ends up once it is turned. Backwards from the nozzle
+		 * along that is the line of the tail. */
+		float px = x - rotation[2] * reach;
+		float py = y - rotation[5] * reach;
+		float pz = z - rotation[8] * reach;
+		if (pz < 1) {
+			break; /* beside or behind the camera */
+		}
+		float scale = (float)pose->focal / pz;
+		float sx = (float)pose->screen_x + scale * px;
+		float sy = (float)pose->screen_y - scale * py;
+		float radius = nozzle_radius * (0.95f - 0.60f * s);
+		float fade = (1 - s) * (1 - s);
+		int red, green, blue;
+		flame_colour(s, &red, &green, &blue);
+		draw_disc(frame, stride_pixels, frame_width, frame_height, sx, sy,
+			scale * radius, 0.16f * brightness * fade + 0.04f * (1 - s),
+			red, green, blue);
+
+		/* The core: hot and thin. Shock waves in the gas squeeze it every
+		 * so often, and there it burns brighter: "shock diamonds". */
+		float diamond = 0.5f + 0.5f * cosf(reach / DIAMOND_SPACING * 2 * (float)M_PI);
+		diamond *= diamond;
+		draw_disc(frame, stride_pixels, frame_width, frame_height, sx, sy,
+			scale * radius * (0.38f + 0.14f * diamond),
+			brightness * (1 - s) * (0.05f + 0.30f * diamond),
+			255, 240, 205);
 	}
 }
 
@@ -602,15 +699,15 @@ void model_draw(int which, const struct model_pose *pose, uint32_t *frame,
 		}
 	}
 
-	/* The haze of hot gas over each exhaust. */
+	/* The afterburners, over the aircraft: they point towards us, so
+	 * nothing of it is ever in front of them. An aircraft with one engine
+	 * has the same exhaust twice in its file: draw that once. */
 	for (int i = 0; i < 2; i++) {
-		const struct vec3 *p = &mesh->nozzles[i];
-		float x = rotation[0] * p->x + rotation[1] * p->y + rotation[2] * p->z + (float)pose->x;
-		float y = rotation[3] * p->x + rotation[4] * p->y + rotation[5] * p->z + (float)pose->y;
-		float z = rotation[6] * p->x + rotation[7] * p->y + rotation[8] * p->z + (float)pose->z;
-		float scale = (float)pose->focal / z;
-		draw_halo(frame, stride_pixels, frame_width, frame_height,
-			(int)(pose->screen_x + scale * x), (int)(pose->screen_y - scale * y),
-			(int)(scale * mesh->nozzle_radius * 1.4f), (int)(pose->glow * 80));
+		if (i == 1 && memcmp(&mesh->nozzles[0], &mesh->nozzles[1],
+				sizeof(mesh->nozzles[0])) == 0) {
+			break;
+		}
+		draw_plume(&mesh->nozzles[i], mesh->nozzle_radius, rotation, pose,
+			frame, stride_pixels, frame_width, frame_height);
 	}
 }

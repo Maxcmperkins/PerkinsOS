@@ -256,7 +256,12 @@ static void draw_formation(struct scene *scene, const struct layout *l,
 			.screen_x = l->aim_x * scene->scale,
 			/* Level flight heads for the horizon, as the cloud does. */
 			.screen_y = (l->aim_y + f->pitch) * scene->scale,
-			.glow = 0.86 + 0.14 * sin(t * 11 + phase * 3), /* flicker */
+			/* Flicker. Two waves whose speeds don't divide evenly never
+			 * settle into a pattern you can see repeat. */
+			.glow = 0.90 + 0.06 * sin(t * 31 + phase * 3) +
+				0.04 * sin(t * 47 + phase * 5),
+			.flame = 1.0 + 0.05 * sin(t * 37 + phase * 7) +
+				0.04 * sin(t * 23 + phase),
 		};
 		model_draw(wingman->model, &pose, pixels, stride_pixels,
 			scene->width, scene->height);
@@ -307,9 +312,38 @@ static void hud_glass_path(cairo_t *cr, const struct layout *l) {
 	cairo_close_path(cr);
 }
 
-/* In whatever colour and line width are set. */
+/* Text on the HUD. draw_text() fills the letters, so the line width does not
+ * make them bolder. For the dark edge, draw eight copies, each shifted one
+ * step in a different direction: stroking cairo_text_path() looks the same,
+ * but cairo traces the letters afresh each frame, where cairo_show_text()
+ * reuses letters it has already drawn. */
+#define HUD_TEXT_EDGE 1.0
+
+static void hud_text(cairo_t *cr, const char *text, double x, double y_centre,
+		bool outline) {
+	if (!outline) {
+		draw_text(cr, text, x, y_centre);
+		return;
+	}
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			if (dx != 0 || dy != 0) {
+				draw_text(cr, text, x + dx * HUD_TEXT_EDGE,
+					y_centre + dy * HUD_TEXT_EDGE);
+			}
+		}
+	}
+}
+
+static void hud_text_centred(cairo_t *cr, const char *text, double x,
+		double y_centre, bool outline) {
+	hud_text(cr, text, x - text_width(cr, text) / 2, y_centre, outline);
+}
+
+/* In whatever colour and line width are set. With outline, text is
+ * drawn as the edge round the letters instead of the letters. */
 static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
-		const struct flight *f) {
+		const struct flight *f, bool outline) {
 	cairo_set_font_size(cr, FONT_SIZE(11));
 
 	/* Pitch ladder: a rung every 5 degrees, measured from the horizon,
@@ -336,8 +370,8 @@ static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
 		line(cr, l->cx + 48, y, l->cx + 48, y + tick);
 		char label[8];
 		snprintf(label, sizeof(label), "%d", step * 5);
-		draw_text(cr, label, l->cx - 54 - text_width(cr, label), y);
-		draw_text(cr, label, l->cx + 54, y);
+		hud_text(cr, label, l->cx - 54 - text_width(cr, label), y, outline);
+		hud_text(cr, label, l->cx + 54, y, outline);
 	}
 
 	/* Flight path marker: fixed on the glass, where the aircraft is
@@ -366,7 +400,7 @@ static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
 			 * 350 is "35", 360 is "00", 10 is "01". */
 			char label[8];
 			snprintf(label, sizeof(label), "%02d", (degree % 360) / 10);
-			text_centred(cr, label, x, tape_y - 9);
+			hud_text_centred(cr, label, x, tape_y - 9, outline);
 		}
 	}
 	cairo_move_to(cr, l->cx, tape_y + 12);
@@ -381,12 +415,11 @@ static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
 	snprintf(value, sizeof(value), "%d", f->speed);
 	cairo_rectangle(cr, l->hud_x + 14, l->aim_y - 11, 44, 22);
 	cairo_stroke(cr);
-	text_centred(cr, value, l->hud_x + 36, l->aim_y);
+	hud_text_centred(cr, value, l->hud_x + 36, l->aim_y, outline);
 	snprintf(value, sizeof(value), "%d", f->altitude);
 	cairo_rectangle(cr, l->hud_x + l->hud_w - 64, l->aim_y - 11, 50, 22);
 	cairo_stroke(cr);
-	text_centred(cr, value, l->hud_x + l->hud_w - 39, l->aim_y);
-
+	hud_text_centred(cr, value, l->hud_x + l->hud_w - 39, l->aim_y, outline);
 }
 
 static void draw_hud(cairo_t *cr, const struct layout *l,
@@ -398,21 +431,20 @@ static void draw_hud(cairo_t *cr, const struct layout *l,
 	cairo_translate(cr, -glass_x, -glass_y); /* the path stays where it is */
 	cairo_clip(cr);
 
-	/* The glass is very slightly smoked. */
-	cairo_set_source_rgba(cr, 0.00, 0.08, 0.04, 0.20);
+	/* The glass is slightly smoked. */
+	cairo_set_source_rgba(cr, 0.00, 0.08, 0.04, 0.30);
 	cairo_paint(cr);
 
-	/* The symbols twice: first a soft dark copy, wider and a touch lower,
-	 * so that they can be read against white cloud. */
+	/* The symbols twice: first a wider dark copy, which shows as an edge
+	 * round the green one, so that they can be read against white cloud. */
 	cairo_save(cr);
-	cairo_translate(cr, 0.3, 0.6);
-	cairo_set_source_rgba(cr, 0.0, 0.12, 0.06, 0.42);
+	cairo_set_source_rgba(cr, 0.0, 0.12, 0.06, 0.75);
 	cairo_set_line_width(cr, HUD_LINE + 1.2);
-	draw_hud_symbols(cr, l, f);
+	draw_hud_symbols(cr, l, f, true);
 	cairo_restore(cr);
 	cairo_set_source_rgb(cr, HUD_GREEN);
 	cairo_set_line_width(cr, HUD_LINE);
-	draw_hud_symbols(cr, l, f);
+	draw_hud_symbols(cr, l, f, false);
 	cairo_restore(cr);
 }
 
