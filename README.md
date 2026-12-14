@@ -167,6 +167,16 @@ Ideas parked here so they don't derail the plan. The long-term goal, running rea
 
 - Icons on the dock
 - A Settings page on the cockpit's centre display
+- Quick switches in the cockpit, like Windows' quick settings: now-playing with play/skip (MPRIS over D-Bus, what `playerctl` uses), Wi-Fi (NetworkManager), Bluetooth (BlueZ; not on the stick yet), airplane mode (`rfkill`), energy saver (`power-profiles-daemon`). Cockpit names: RADIO, COMM, DATALINK, a guarded switch, FUEL
+- A weather readout on the HUD (temperature, wind) from the same file as the real weather below
+- Eject to shut down: the PULL TO EJECT handle shuts the machine down, with a canopy flash, a shake and a fade to white first
+- Day and night: a dark sky with stars and green instrument lighting at night, orange light on the canopy frame at sunset (`is_day` from the weather file)
+- The battery as a FUEL dial, with a BINGO FUEL caution light under 20% (M4's battery level, in the cockpit's style)
+- Windows open with a scan-line wipe or fade (scene buffers have their own opacity) and shrink into their dock button when minimised
+- Notifications flash the MASTER CAUTION light on the panel
+- Volume and brightness shown as a tape on the HUD, like the altitude tape, while the keys are pressed (M3's volume keys)
+- The lock screen as the canopy closing (with M3's `ext-session-lock`)
+- For every animation: ask for frames only while something moves, or the VM without a GPU draws on the CPU for nothing
 - Title bars for GTK apps too (they draw their own: GTK does not speak `xdg-decoration`)
 - Multiple screens: layer surfaces and maximize currently assume the first one
 - Real weather outside the jet: the cloud deck matches the real cloud cover where I am. A fetcher (systemd timer, Open-Meteo, location from a config file) writes a small weather file; the wallpaper reads it and sets the sea/cloud threshold in `sky.c` to the matching percentile of the cloud texture. The fetcher is written (`distro/perkinsos-weather`, off until you make its config file); the wallpaper does not read the file yet. Later: rain on the canopy, night sky, wind speed
