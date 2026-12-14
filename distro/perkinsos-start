@@ -35,6 +35,18 @@ if [ -z "${WLR_RENDERER:-}" ]; then
 		export WLR_RENDERER=pixman
 	fi
 fi
+# The keyboard layout. The compositor leaves it to libxkbcommon, which
+# reads XKB_DEFAULT_LAYOUT and friends, and otherwise uses "us". Pass on
+# the system's own setting (/etc/default/keyboard, written by the
+# installer, localectl or distro/usb.sh), unless one is set already.
+if [ -z "${XKB_DEFAULT_LAYOUT:-}" ] && [ -r /etc/default/keyboard ]; then
+	XKBMODEL= XKBLAYOUT= XKBVARIANT= XKBOPTIONS=
+	. /etc/default/keyboard
+	[ -z "$XKBLAYOUT" ] || export XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+	[ -z "$XKBVARIANT" ] || export XKB_DEFAULT_VARIANT="$XKBVARIANT"
+	[ -z "$XKBOPTIONS" ] || export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
+	[ -z "$XKBMODEL" ] || export XKB_DEFAULT_MODEL="$XKBMODEL"
+fi
 # Draw the cursor into the frame, so it shows in QEMU screenshots.
 export WLR_NO_HARDWARE_CURSORS=1
 # Ask toolkits to use Wayland rather than look for an X11 server.
