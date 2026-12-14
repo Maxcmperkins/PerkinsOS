@@ -890,13 +890,15 @@ struct dial {
 	const char *name;
 	double full_scale;  /* the value at the end of the scale */
 	const char *top;    /* the number printed at the end of the scale */
+	bool low_is_bad;    /* coloured at the bottom of the scale, not the top */
 };
 
+/* FUEL is the battery (battery.c): full on a machine without one. */
 static const struct dial dials[DIAL_COUNT] = {
-	{ "CPU %", 100, "100" },
-	{ "MEM %", 100, "100" },
-	{ "LOAD", 2, "2" },
-	{ "TASKS", 80, "80" },
+	{ "CPU %", 100, "100", false },
+	{ "MEM %", 100, "100", false },
+	{ "LOAD", 2, "2", false },
+	{ "FUEL %", 100, "100", true },
 };
 
 /* The dials' radius on this screen: as big as the strip between a side
@@ -948,16 +950,24 @@ static void draw_dial_face(cairo_t *cr, const struct dial *dial,
 	cairo_fill(cr);
 
 	/* The last part of the scale is coloured: amber, take care; red, too
-	 * much. White ticks over it, eleven, every other one longer. */
+	 * much. For fuel the danger is at the other end: red below half the
+	 * bingo level, amber up to it. White ticks over it, eleven, every
+	 * other one longer. */
+	double amber_from = 0.7, red_from = 0.88, red_to = 1.0, amber_to = red_from;
+	if (dial->low_is_bad) {
+		red_from = 0;
+		red_to = amber_from = BINGO_PERCENT / 200.0;
+		amber_to = BINGO_PERCENT / 100.0;
+	}
 	cairo_set_line_width(cr, 4);
 	cairo_new_sub_path(cr);
-	cairo_arc(cr, x, y, r - 4, (dial_bearing(0.7) - 90) * DEGREES,
-		(dial_bearing(0.88) - 90) * DEGREES);
+	cairo_arc(cr, x, y, r - 4, (dial_bearing(amber_from) - 90) * DEGREES,
+		(dial_bearing(amber_to) - 90) * DEGREES);
 	cairo_set_source_rgb(cr, CAUTION_AMBER);
 	cairo_stroke(cr);
 	cairo_new_sub_path(cr);
-	cairo_arc(cr, x, y, r - 4, (dial_bearing(0.88) - 90) * DEGREES,
-		(dial_bearing(1.0) - 90) * DEGREES);
+	cairo_arc(cr, x, y, r - 4, (dial_bearing(red_from) - 90) * DEGREES,
+		(dial_bearing(red_to) - 90) * DEGREES);
 	cairo_set_source_rgb(cr, 0.85, 0.13, 0.08);
 	cairo_stroke(cr);
 	cairo_set_source_rgb(cr, PLACARD);
@@ -991,13 +1001,20 @@ static void draw_dial_needles(struct scene *scene, cairo_t *cr,
 	const struct process_list *list = &scene->processes;
 	const double values[DIAL_COUNT] = {
 		list->cpu_fraction * 100, list->memory_fraction * 100,
-		list->load_average, list->count,
+		list->load_average, battery_fuel(&scene->battery),
 	};
+	/* BINGO blinks on the fuel dial's face, twice a second. */
+	bool bingo = battery_bingo(&scene->battery) && fmod(t * 2, 1.0) < 0.5;
 	double r = dial_radius(l);
 	for (int i = 0; i < DIAL_COUNT; i++) {
 		double x, y, tip_x, tip_y;
 		if (!dial_position(l, i, &x, &y)) {
 			return;
+		}
+		if (bingo && dials[i].low_is_bad) {
+			cairo_set_font_size(cr, FONT_SIZE(9 * (0.4 + 0.6 * r / DIAL_RADIUS)));
+			cairo_set_source_rgb(cr, CAUTION_AMBER);
+			text_centred(cr, "BINGO", x, y - r * 0.38);
 		}
 		polar(x, y, dial_bearing(startup_dial(age,
 			values[i] / dials[i].full_scale)) + needle_shake(t, i), r - 11, &tip_x, &tip_y);
@@ -1382,13 +1399,42 @@ static bool console_position(const struct layout *l, double *x, double *w) {
 	return true;
 }
 
+/* The top of the consoles' plates, level with the side screens' glass. */
+static double console_top(const struct layout *l) {
+	return l->scope_y - SCREEN_SIZE / 2.0 - 8;
+}
+
+/* Caution light `i` on the left console (x, w from console_position):
+ * two columns of four. In one place, because the BINGO light is also
+ * drawn live over the cached one (draw_bingo_light). */
+#define CAUTION_BINGO 2
+static void caution_cell(const struct layout *l, double x, double w, int i,
+		double *cx, double *cy, double *cell_w, double *cell_h) {
+	*cell_w = (w - 20) / 2;
+	*cell_h = 13;
+	*cx = x + 8 + (i % 2) * (*cell_w + 4);
+	*cy = console_top(l) + 19 + (i / 2) * (*cell_h + 3);
+}
+
+/* The cached cockpit has the BINGO light dark; when the battery is low,
+ * light it on top, each frame. */
+static void draw_bingo_light(const struct scene *scene, cairo_t *cr,
+		const struct layout *l) {
+	double x, w, cx, cy, cell_w, cell_h;
+	if (!battery_bingo(&scene->battery) || !console_position(l, &x, &w)) {
+		return;
+	}
+	caution_cell(l, x, w, CAUTION_BINGO, &cx, &cy, &cell_w, &cell_h);
+	draw_caution_light(cr, "BINGO", cx, cy, cell_w, cell_h, true);
+}
+
 static void draw_consoles(cairo_t *cr, const struct layout *l) {
 	double x, w;
 	if (!console_position(l, &x, &w)) {
 		return;
 	}
 	/* Two plates per side, level with the side screens' glass. */
-	double top = l->scope_y - SCREEN_SIZE / 2.0 - 8;
+	double top = console_top(l);
 	double bottom = l->scope_y + SCREEN_SIZE / 2.0 + 8;
 	double split = top + 88;
 
@@ -1401,16 +1447,16 @@ static void draw_consoles(cairo_t *cr, const struct layout *l) {
 		cairo_set_font_size(cr, FONT_SIZE(6));
 		if (side == 0) {
 			/* Left: the caution panel, two columns of four. One
-			 * light is on, as there usually is one on somewhere. */
+			 * light is on, as there usually is one on somewhere.
+			 * BINGO is the battery: draw_bingo_light() lights it. */
 			static const char *const names[8] = {
-				"ENG", "HYD", "FUEL", "OXY",
+				"ENG", "HYD", "BINGO", "OXY",
 				"GEN", "ECS", "FLCS", "BRK",
 			};
 			text_centred(cr, "CAUTION", px + w / 2, top + 10);
-			double cell_w = (w - 20) / 2, cell_h = 13;
 			for (int i = 0; i < 8; i++) {
-				double cx = px + 8 + (i % 2) * (cell_w + 4);
-				double cy = top + 19 + (i / 2) * (cell_h + 3);
+				double cx, cy, cell_w, cell_h;
+				caution_cell(l, px, w, i, &cx, &cy, &cell_w, &cell_h);
 				draw_caution_light(cr, names[i], cx, cy,
 					cell_w, cell_h, i == 5);
 			}
@@ -1463,10 +1509,21 @@ static void draw_consoles(cairo_t *cr, const struct layout *l) {
 	}
 }
 
+/* Where the ejection handle's loop is. In one place, because it is both
+ * drawn (draw_ejection_handle) and clicked (scene_pointer_click). */
+static void ejection_handle_rect(const struct layout *l, double *x, double *y,
+		double *w, double *h) {
+	*x = l->cx - 34;
+	*y = l->panel_bottom - 25;
+	*w = 68;
+	*h = 22;
+}
+
 /* The ejection seat's handle: a loop striped yellow and black so it can be
  * found without looking. It is hinged to a plate under the centre display. */
 static void draw_ejection_handle(cairo_t *cr, const struct layout *l) {
-	double x = l->cx - 34, y = l->panel_bottom - 25, w = 68, h = 22;
+	double x, y, w, h;
+	ejection_handle_rect(l, &x, &y, &w, &h);
 	rounded_rect(cr, x - 12, y - 1, w + 24, 11, 3);
 	set_shading(cr, y - 1, y + 10, bezel_top, bezel_low);
 	cairo_fill(cr);
@@ -1501,6 +1558,65 @@ static void draw_ejection_handle(cairo_t *cr, const struct layout *l) {
 	set_colour(cr, metal_black);
 	cairo_set_line_width(cr, 1);
 	cairo_stroke(cr);
+}
+
+/* ---- ejecting: the handle shuts the machine down ----
+ * Click the handle once to arm it: it glows and EJECT ARMED blinks above
+ * it. Click it again within EJECT_ARM_TIME to fire: the screen flashes
+ * white, the cockpit shakes, everything fades to white over EJECT_LENGTH,
+ * and then SHUT_DOWN_COMMAND runs. A click anywhere else disarms it.
+ * Only the wallpaper does this, so windows on top stay as they are. */
+#define EJECT_ARM_TIME 3.0  /* seconds the handle stays armed */
+#define EJECT_LENGTH 1.5    /* seconds from firing to shutting down */
+#define EJECT_SHAKE 4.0     /* how far the cockpit shakes at first, in units */
+
+static bool on_ejection_handle(const struct layout *l, double px, double py) {
+	double x, y, w, h;
+	ejection_handle_rect(l, &x, &y, &w, &h);
+	return px >= x && px < x + w && py >= y && py < y + h;
+}
+
+/* Armed: a blinking amber glow round the loop, and the words above it.
+ * Drawn with the live parts of the panel, so it moves with it. */
+static void draw_eject_armed(const struct scene *scene, cairo_t *cr,
+		const struct layout *l) {
+	if (!scene->eject_armed || scene->eject_fired) {
+		return;
+	}
+	double since = scene->now - scene->eject_armed_at;
+	/* Blink four times a second: lit for the first half of each beat. */
+	if (fmod(since * 4, 1.0) >= 0.5) {
+		return;
+	}
+	double x, y, w, h;
+	ejection_handle_rect(l, &x, &y, &w, &h);
+	rounded_rect(cr, x - 3, y - 3, w + 6, h + 6, 9);
+	cairo_set_source_rgba(cr, CAUTION_AMBER, 0.9);
+	cairo_set_line_width(cr, 2.5);
+	cairo_stroke(cr);
+	cairo_set_font_size(cr, FONT_SIZE(9));
+	cairo_set_source_rgb(cr, CAUTION_AMBER);
+	text_centred(cr, "EJECT ARMED", x + w / 2, y - 9);
+}
+
+/* Fired: how far through the ejection, 0 at the click and 1 at the end. */
+static double eject_progress(const struct scene *scene) {
+	return fmin((scene->now - scene->eject_fired_at) / EJECT_LENGTH, 1.0);
+}
+
+/* The flash and the fade, over the whole frame, in screen pixels. A white
+ * flash that dies away quickly, then white rising until nothing else
+ * shows. */
+static void draw_eject_fade(const struct scene *scene, cairo_t *cr) {
+	if (!scene->eject_fired) {
+		return;
+	}
+	double p = eject_progress(scene);
+	double flash = p < 0.12 ? 0.85 * (1 - p / 0.12) : 0;
+	double fade = p < 0.25 ? 0 : (p - 0.25) / 0.75;
+	fade = fade * fade * (3 - 2 * fade); /* "smoothstep": eases in and out */
+	cairo_set_source_rgba(cr, 1, 1, 1, fmax(flash, fade));
+	cairo_paint(cr);
 }
 
 /* The canopy arch is an ellipse whose width changes: narrow overhead and
@@ -2614,6 +2730,7 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	struct layout l = layout_for(scene);
 	struct flight f = flight_at(t);
 	processes_update(&scene->processes, t);
+	battery_update(&scene->battery, t);
 	if (!scene->started) {
 		/* Not when the program started: preparing the pictures takes a
 		 * while, longer on a slow machine. */
@@ -2628,6 +2745,21 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	head_at(t, &f, &head_x, &head_y);
 	scene->head_x = (int)lround(-head_x * HEAD_MOVE * scene->scale);
 	scene->head_y = (int)lround(-head_y * HEAD_MOVE * scene->scale);
+	if (scene->eject_armed && t - scene->eject_armed_at >= EJECT_ARM_TIME) {
+		scene->eject_armed = false; /* not fired in time: safe again */
+	}
+	/* Ejecting: the cockpit shakes, hard at first and dying away. Two
+	 * fast sine waves at unrelated speeds look like a random jolt. It may
+	 * move no further than the margin round the cached pictures, or their
+	 * edges would show. */
+	if (scene->eject_fired) {
+		double shake = EJECT_SHAKE * scene->scale * (1 - eject_progress(scene));
+		double limit = scene->margin - 1;
+		scene->head_x = (int)lround(fmax(-limit, fmin(limit,
+			scene->head_x + shake * sin(t * 97))));
+		scene->head_y = (int)lround(fmax(-limit, fmin(limit,
+			scene->head_y + shake * sin(t * 131 + 1))));
+	}
 	scene->pointer_x = (scene->pointer_screen_x - scene->head_x) / scene->scale;
 	scene->pointer_y = (scene->pointer_screen_y - scene->head_y) / scene->scale;
 
@@ -2704,6 +2836,8 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 		draw_status_line(scene, cr, &l);
 		draw_centre(scene, cr, &l, threats, t);
 	}
+	draw_bingo_light(scene, cr, &l);
+	draw_eject_armed(scene, cr, &l);
 	cairo_restore(cr);
 
 	/* 6. The glass over them. */
@@ -2711,6 +2845,14 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	overlay_blit(scene->glass_overlay, pixels, stride_pixels, left, top,
 		scene->width, scene->height);
 	cairo_surface_mark_dirty(frame);
+
+	/* 7. Ejecting: the flash and the fade over everything. Once the
+	 * screen is white, shut down, once. */
+	draw_eject_fade(scene, cr);
+	if (scene->eject_fired && !scene->ejected && eject_progress(scene) >= 1.0) {
+		scene->ejected = true;
+		spawn(SHUT_DOWN_COMMAND);
+	}
 
 	scene->time_sky += sky_done - started;
 	scene->time_models += models_done - sky_done;
@@ -2742,7 +2884,23 @@ void scene_pointer_click(struct scene *scene) {
 		scene->started_at = scene->now - STARTUP_LENGTH;
 		return;
 	}
+	if (scene->eject_fired) {
+		return; /* too late: on the way out */
+	}
 	struct layout l = layout_for(scene);
+	/* The ejection handle: the first click arms it, a second one while it
+	 * is armed fires it. A click anywhere else disarms it. */
+	if (on_ejection_handle(&l, scene->pointer_x, scene->pointer_y)) {
+		if (scene->eject_armed) {
+			scene->eject_fired = true;
+			scene->eject_fired_at = scene->now;
+		} else {
+			scene->eject_armed = true;
+			scene->eject_armed_at = scene->now;
+		}
+		return;
+	}
+	scene->eject_armed = false;
 	int key = key_at(&l, &scene->pages, scene->pointer_x, scene->pointer_y);
 	if (key >= 0) {
 		scene->pressed_key = key;

@@ -32,6 +32,12 @@ void apps_load_installed(struct app_list *list);
 void apps_load_all(struct app_list *list);
 void apps_free(struct app_list *list);
 
+/* Shuts the machine down: the launcher's SHUT DOWN and the cockpit's
+ * ejection handle. systemd's command first (a normal distro, where a
+ * logged-in user is allowed to), then the plain one (the Buildroot image,
+ * where we are root). */
+#define SHUT_DOWN_COMMAND "systemctl poweroff 2> /dev/null || poweroff"
+
 /* Opens the launcher, unless one is already open. */
 #define LAUNCHER_COMMAND \
 	"pidof perkinsos-launcher > /dev/null || perkinsos-launcher"

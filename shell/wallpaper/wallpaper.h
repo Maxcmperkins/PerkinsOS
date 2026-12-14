@@ -1,5 +1,5 @@
 /*
- * perkinsos-wallpaper is split over nine files:
+ * perkinsos-wallpaper is split over ten files:
  *   main.c   talking to the compositor: surface, buffers, frame timing, mouse
  *   scene.c  drawing one frame: HUD, cockpit, instruments
  *   sky.c    the view outside, written pixel by pixel
@@ -9,6 +9,7 @@
  *   pages.c  the pages of the centre display
  *   startup.c  the cockpit powering up
  *   procs.c  reading the list of running programs from /proc
+ *   battery.c  reading the battery from /sys, for the FUEL dial
  * This header is what they share.
  */
 #ifndef PERKINSOS_WALLPAPER_H
@@ -49,6 +50,27 @@ struct process_list {
 /* Re-read /proc if the last sample is older than two seconds. `now` is a
  * steadily increasing time in seconds. */
 void processes_update(struct process_list *list, double now);
+
+/* ---- battery.c: the battery, for the FUEL dial ---- */
+
+/* Below this, and not charging, the BINGO light comes on: "just enough
+ * fuel to get home". */
+#define BINGO_PERCENT 20
+
+struct battery {
+	bool present;       /* false on a desktop PC or a VM */
+	bool charging;
+	int percent;        /* 0..100 */
+	double sampled_at;  /* time of the last reading, in seconds */
+};
+
+/* Read the battery again if the last reading is old. */
+void battery_update(struct battery *battery, double now);
+/* What the FUEL dial shows: the charge, or full if there is no battery
+ * (on mains power, fuel is not a worry). */
+double battery_fuel(const struct battery *battery);
+/* Low and not charging. Never on a machine without a battery. */
+bool battery_bingo(const struct battery *battery);
 
 /* ---- sky.c: the view outside, and fast image overlay ---- */
 
@@ -217,6 +239,7 @@ struct scene {
 	int margin;
 
 	struct process_list processes;
+	struct battery battery;
 	struct pages pages;
 
 	/* The mouse in screen pixels, and where on the cockpit that is in
@@ -242,6 +265,12 @@ struct scene {
 	double pressed_at;
 	int shown_page, shown_first;
 	double page_changed_at;
+
+	/* The ejection handle. A first click arms it and a second fires it
+	 * (see scene_pointer_click), so a stray click cannot shut the machine
+	 * down. `ejected`: the shut-down command has been run. */
+	bool eject_armed, eject_fired, ejected;
+	double eject_armed_at, eject_fired_at;
 
 	/* Seconds spent in each stage of drawing, added up since the last
 	 * report, so the log can say where the time goes. */

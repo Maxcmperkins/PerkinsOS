@@ -40,7 +40,7 @@ static const struct app builtin[] = {
  * normal distro, where a logged-in user is allowed to do this) and falls
  * back to the plain one (the Buildroot image, where we are root). */
 static const struct app actions[] = {
-	{ "SHUT DOWN", "systemctl poweroff 2> /dev/null || poweroff" },
+	{ "SHUT DOWN", SHUT_DOWN_COMMAND },
 	{ "RESTART", "systemctl reboot 2> /dev/null || reboot" },
 };
 #define ACTION_COUNT ((int)(sizeof(actions) / sizeof(actions[0])))
