@@ -16,6 +16,8 @@ window only if it can talk Wayland itself.
 | Firefox | snap | Ubuntu | File open/save dialogs through `xdg-desktop-portal` (M1 slice 1) |
 | VS Code | 1.146.0 | Microsoft's `.deb` | Uses Wayland on its own. The **snap does not work**: see below |
 | Discord | 1.0.168 | snap | Only with `--ozone-platform=wayland`; `apps.sh` adds it (see below) |
+| Spotify | 1.2.95 | snap | Only with `--enable-features=UseOzonePlatform --ozone-platform=wayland`; `apps.sh` adds it, the same way as Discord. Login screen opens (tested 14 Dec 2026); playing not tried yet |
+| VLC | | Ubuntu | Plays video and music files (tested 14 Dec 2026) |
 | Blender | 5.0.1 | Ubuntu | Draws with Mesa's software OpenGL in the VM: works, slowly |
 | Inkscape | 1.4.3 | Ubuntu | |
 | OBS Studio | 32.1.0 | Ubuntu | Opens and runs its setup wizard. Screen capture not tried yet: it needs a screencast portal, which we don't have |
