@@ -133,6 +133,8 @@ install:
 			> $(DESTDIR)$(PREFIX)/lib/systemd/user/perkinsos-$$unit || exit 1; \
 	done
 	install -D -m 0644 swaylock.config $(DESTDIR)$(PREFIX)/share/perkinsos/swaylock.config
+	install -D -m 0644 perkinsos-wifi.desktop \
+		$(DESTDIR)$(PREFIX)/share/applications/perkinsos-wifi.desktop
 	# The look of apps (theme/): icons and cursors, the GTK theme, and the
 	# settings that choose them. The package leaves compiling the settings
 	# to dpkg, which does it for any package that adds some.

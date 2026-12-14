@@ -1,0 +1,15 @@
+# Wi-Fi in the launcher, until M6's Settings app has a page for it.
+# nmtui is NetworkManager's own menu for the terminal: it lists the networks
+# it can see, asks for the password and remembers the network. It comes with
+# network-manager, which the USB stick has (distro/usb.sh). The test VM
+# does not (it has a virtual cable, no wifi): there the window says so and
+# waits for Enter, instead of closing too fast to read.
+# Terminal=true: the launcher runs it inside foot (shell/common/apps.c).
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi
+Comment=Connect to a wireless network
+Exec=sh -c "command -v nmtui > /dev/null && exec nmtui connect; echo 'No wifi menu here: NetworkManager is not installed.'; echo 'Press Enter to close.'; read line"
+Terminal=true
+OnlyShowIn=PerkinsOS;
+Categories=Settings;Network;
