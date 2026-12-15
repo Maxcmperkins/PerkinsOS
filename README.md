@@ -166,6 +166,8 @@ The pixel font, VT323 (Copyright 2011, The VT323 Project Authors), is under the 
 Ideas parked here so they don't derail the plan. The long-term goal, running real apps and using this instead of Windows, has its own plan, [docs/PLAN-DAILY-DRIVER.md](docs/PLAN-DAILY-DRIVER.md), and a roadmap of milestones, [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - Icons on the dock
+- Try building the USB image with [mkosi](https://github.com/systemd/mkosi): one evening, in a branch. Switch if it gives a stick that boots and grows its root partition from a config file instead of `distro/usb.sh`. If not, drop it, and note which parts of `usb.sh` are really unusual
+- Read how Pop!_OS does two things before settling on GRUB for good: systemd-boot, and "Refresh" (reinstall the system, keep your files)
 - A Settings page on the cockpit's centre display
 - Quick switches in the cockpit, like Windows' quick settings: now-playing with play/skip (MPRIS over D-Bus, what `playerctl` uses), Wi-Fi (NetworkManager), Bluetooth (BlueZ; not on the stick yet), airplane mode (`rfkill`), energy saver (`power-profiles-daemon`). Cockpit names: RADIO, COMM, DATALINK, a guarded switch, FUEL
 - A weather readout on the HUD (temperature, wind) from the same file as the real weather below
@@ -176,6 +178,7 @@ Ideas parked here so they don't derail the plan. The long-term goal, running rea
 - Notifications flash the MASTER CAUTION light on the panel
 - Volume and brightness shown as a tape on the HUD, like the altitude tape, while the keys are pressed (M3's volume keys)
 - The lock screen as the canopy closing (with M3's `ext-session-lock`)
+- A budget for the cockpit: at most 30 frames a second (now), fewer on battery, none when covered; measured on the laptop in watts, with and without the cockpit
 - For every animation: ask for frames only while something moves, or the VM without a GPU draws on the CPU for nothing
 - Title bars for GTK apps too (they draw their own: GTK does not speak `xdg-decoration`)
 - Multiple screens: layer surfaces and maximize currently assume the first one

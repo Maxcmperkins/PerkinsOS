@@ -148,6 +148,30 @@ Stage 5.
 
 **Done when:** thirty days without Windows. Tag `v1.0`.
 
+## Borrowed from other systems
+
+Looked at 15 Dec 2026. What is worth taking from each, and what is not.
+
+| From | Take | Leave |
+| --- | --- | --- |
+| [Omarchy](https://github.com/basecamp/omarchy) | Its own update channel, apart from the distro's, and numbered migration scripts. **Done:** `perkinsos-update` and `perkinsos-migrate` (`distro/migrations/`) | Tiling, theme switcher |
+| COSMIC (Pop!_OS) | Settings as small files, one folder per program, reread when they change | One process per panel item: the cockpit is one picture, drawn in one go. The compositor, cockpit and dock are separate programs already, so one can crash without the others |
+| Quickshell shells (DankMaterialShell, Noctalia) | Services apart from the drawing: one for each of network, Bluetooth and sound. The cockpit only reads what they report | QML |
+| [eDEX-UI](https://github.com/GitSquared/edex-ui) | Dials that show real things; a budget for animation | Anything that listens on a network port: [CVE-2023-30856](https://nvd.nist.gov/vuln/detail/CVE-2023-30856) let a web page run commands in its terminal |
+
+**How a service reports.** The pattern `perkinsos-weather` already uses: a small program outside the cockpit writes `name=value` lines to a file, and the cockpit reads the file. NetworkManager, BlueZ and PipeWire can take a while to answer, and the cockpit must not wait for them in the middle of a frame. `battery.c` can stay as it is: reading `/sys` is instant.
+
+**Working on the cockpit.** `distro/vm.sh reload` builds the cockpit, dock and launcher and restarts them in the running VM, in seconds; open apps and the compositor stay.
+
+**Order:**
+
+1. Updates and migrations (done).
+2. The dock shows what is open and brings minimised windows back.
+3. Services for network, Bluetooth and sound; then the quick switches that read them.
+4. Lock screen.
+5. Volume and brightness tape; day and night sky.
+6. Settings files, reread when they change; then the Settings page.
+
 ## What I do not have to write
 
 The distro provides these; the work is connecting them, not building them: the kernel and drivers, Mesa, PipeWire, NetworkManager, Bluetooth, the portal services, the login manager, XWayland, the browser, the file manager, the office suite.

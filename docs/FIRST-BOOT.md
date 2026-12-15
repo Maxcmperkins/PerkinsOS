@@ -39,6 +39,17 @@ Write down what happens at each step, even when it works.
 15. **Get it off the stick.** Windows cannot read the stick's Linux partition. Once wifi works, the easiest way is to send it to yourself from Firefox. Without wifi, take phone photos of the parts that look wrong.
 16. **Shut down from the launcher**, pull the stick out, and start Windows.
 
+## Updating it later
+
+No need to write the stick again. In a terminal on the stick, with the network up: `perkinsos-update`. It follows the branch `main`; `perkinsos-update --rollback` goes back one version. Ubuntu updates itself separately.
+
+A stick written before 15 Dec 2026 does not have the command yet. Once:
+
+```sh
+git clone https://github.com/Maxcmperkins/PerkinsOS.git
+PerkinsOS/distro/perkinsos-update
+```
+
 ## When it goes wrong
 
 - **Black screen, or the desktop crashes straight away:** press Ctrl+Alt+F3 for a text login. Log in, then run `perkinsos-report` and look at `~/.local/state/perkinsos-desktop.log`. After three quick crashes `perkinsos-start` goes back to the login screen by itself.
