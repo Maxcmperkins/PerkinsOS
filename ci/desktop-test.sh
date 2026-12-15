@@ -63,7 +63,8 @@ sys.exit(0 if dark == (sys.argv[2] == "0") else 1)
 PY
 			sleep 0.5
 		done
-		fail "the window at 40,40 is not $1"
+		cp "$WORK/shown.png" output/window-failed.png
+		fail "the window at 40,40 is not $1 (see output/window-failed.png)"
 	}
 
 	count before foot
@@ -227,14 +228,15 @@ PY
 	CELLS=$(grep -a '^cells=' "$LOG" | tr -d '\r' | cut -d= -f2)
 	ROWS=${CELLS%x*}; COLS=${CELLS#*x}
 	[ "$ROWS" -ge 36 ] && [ "$COLS" -ge 120 ] || fail "maximized terminal is only $CELLS cells"
-	# The dock must still be visible: its top edge line and a button
-	# outline are the same pixels as in the first screenshot.
+	# The dock must still be visible: its top edge line and the APPS
+	# button are the same pixels as in the first screenshot. (The other
+	# buttons change: TERMINAL's lamp is lit now.)
 	python3 - "$SHOT" output/maximize-test.png <<'PY' || fail "the maximized window covers the dock"
 import sys
 sys.path.insert(0, "ci")
 from gif import read_png
 (w, h, before), (_, _, after) = read_png(sys.argv[1]), read_png(sys.argv[2])
-row = lambda rgb, y: rgb[y * w * 3:(y * w + 400) * 3]      # left 400 px: the buttons
+row = lambda rgb, y: rgb[y * w * 3:(y * w + 132) * 3]      # left 132 px: APPS
 sys.exit(0 if all(row(before, y) == row(after, y) for y in range(h - 48, h)) else 1)
 PY
 	echo "ok: a maximized window fills the screen ($CELLS cells) and stops at the dock"
@@ -352,6 +354,16 @@ PY
 	press alt-tab
 	window_is shown
 	echo "ok: Alt+Tab brought the minimised window back"
+
+	# And the dock: TERMINAL is its second button, centred on x 196. A
+	# click while the window is in use minimises it; the next brings it back.
+	mouse_click 196 744
+	mouse_move 512 150
+	window_is gone
+	mouse_click 196 744
+	mouse_move 512 150
+	window_is shown
+	echo "ok: the dock minimised the window and brought it back"
 	press alt-q
 	window_is gone
 

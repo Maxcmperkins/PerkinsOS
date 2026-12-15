@@ -24,6 +24,7 @@ def load(path):
 
 screenshot = load("ci/screenshot.py")
 weather = load("distro/perkinsos-weather")
+status = load("distro/perkinsos-status")
 cursors = load("distro/theme/make-cursors.py")
 
 
@@ -82,6 +83,34 @@ class Weather(unittest.TestCase):
                 weather.to_lines(reply)
         with self.assertRaises(KeyError):
             weather.to_lines({"error": True})
+
+
+class Status(unittest.TestCase):
+    def test_outside_text_stays_on_one_line(self):
+        self.assertEqual(status.clean("A\nplaying=no\x00\x1b[31m"),
+                         "A playing=no [31m")
+        self.assertEqual(status.clean("\u591c\u306b  x\u2028y"),
+                         "\u591c\u306b x y")
+        self.assertEqual(len(status.clean("x" * 500)), 60)
+
+    def test_which_player(self):
+        choose = status.choose_player
+        self.assertEqual(choose({}, "a"), "")
+        self.assertEqual(choose({"a": "Paused", "b": "Playing"}, "a"), "b")
+        self.assertEqual(choose({"a": "Playing", "b": "Playing"}, "b"), "b")
+        self.assertEqual(choose({"a": "Paused", "b": "Paused"}, "b"), "b")
+
+    def test_airplane(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(status.airplane(root))  # no radios at all
+            for name, soft in (("rfkill0", "1"), ("rfkill1", "0")):
+                os.mkdir(os.path.join(root, name))
+                with open(os.path.join(root, name, "soft"), "w") as f:
+                    f.write(soft + "\n")
+            self.assertFalse(status.airplane(root))
+            with open(os.path.join(root, "rfkill1", "soft"), "w") as f:
+                f.write("1\n")
+            self.assertTrue(status.airplane(root))
 
 
 class Cursors(unittest.TestCase):

@@ -110,12 +110,12 @@ jobs:
           perkinsos-compositor -h
           dpkg -L perkinsos
 
-      # Skips itself until the compositor can lock (see the script).
+      # STRICT: fail, not skip, if the compositor cannot lock.
       - name: Screen locking
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             swaylock wayland-utils fonts-dejavu-core
-          bash distro/test-lock.sh
+          STRICT=1 bash distro/test-lock.sh
 
       - name: Check the distro scripts parse
         run: |
@@ -123,6 +123,6 @@ jobs:
               distro/perkinsos-migrate distro/perkinsos-update distro/perkinsos-reload; do
             bash -n "$f"
           done
-          for f in start report lock volume brightness; do
+          for f in start report lock volume brightness switch; do
             sh -n "distro/perkinsos-$f"
           done
