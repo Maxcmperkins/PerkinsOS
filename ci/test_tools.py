@@ -50,7 +50,7 @@ class Weather(unittest.TestCase):
     reply = {"current": {
         "time": 1795600000, "cloud_cover": 75, "precipitation": 0.2,
         "wind_speed_10m": 18.4, "wind_direction_10m": 250,
-        "temperature_2m": -3.5, "is_day": 1}}
+        "temperature_2m": -3.5, "is_day": 1, "weather_code": 61}}
 
     def config(self, text):
         with tempfile.NamedTemporaryFile("w") as f:
@@ -72,7 +72,8 @@ class Weather(unittest.TestCase):
     def test_lines(self):
         self.assertEqual(weather.to_lines(self.reply).splitlines(), [
             "time=1795600000", "cloud_cover=75", "rain=0.2", "wind=18.4",
-            "wind_from=250", "temperature=-3.5", "is_day=1"])
+            "wind_from=250", "temperature=-3.5", "is_day=1",
+            "weather_code=61"])
 
     def test_bad_replies(self):
         for bad in ("nan", "x\ny=1", None):
