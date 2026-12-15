@@ -40,6 +40,10 @@ void vapour_trail(const struct model_pose *pose, const double tip[3],
 		return; /* straight ahead of us: it would be a dot, not a line */
 	}
 	const int way = x_metres < 0 ? -1 : 1; /* the side it runs off to */
+	/* Moonlight on it at night, a fraction of daylight and bluer. */
+	const float light_r = 1 - 0.80f * (float)pose->night;
+	const float light_g = 1 - 0.75f * (float)pose->night;
+	const float light_b = 1 - 0.64f * (float)pose->night;
 	int x = (int)(pose->screen_x + focal * x_metres / tip_z);
 
 	for (; x >= 0 && x < width; x += way) {
@@ -87,8 +91,9 @@ void vapour_trail(const struct model_pose *pose, const double tip[3],
 			 * that it shows up against white cloud. */
 			int shade = (int)(95 * (across + 0.30f));
 			if (shade < 0) shade = 0;
-			uint32_t mist = (uint32_t)(255 - shade * 5 / 4) << 16 |
-				(uint32_t)(255 - shade) << 8 | (uint32_t)(255 - shade * 2 / 3);
+			uint32_t mist = (uint32_t)((255 - shade * 5 / 4) * light_r) << 16 |
+				(uint32_t)((255 - shade) * light_g) << 8 |
+				(uint32_t)((255 - shade * 2 / 3) * light_b);
 
 			uint32_t *pixel = frame + (size_t)y * stride_pixels + x;
 			uint32_t keep = 256 - amount;

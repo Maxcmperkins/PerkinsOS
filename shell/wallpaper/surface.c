@@ -279,3 +279,36 @@ void surface_light(cairo_surface_t *image, cairo_surface_t *relief,
 	free(around);
 	free(scratch);
 }
+
+/* ---- night ---- */
+
+void surface_tint(cairo_surface_t *to, cairo_surface_t *from,
+		struct tint top, struct tint bottom, int split, int blend) {
+	cairo_surface_flush(to);
+	cairo_surface_flush(from);
+	int width = cairo_image_surface_get_width(from);
+	int height = cairo_image_surface_get_height(from);
+	int stride = cairo_image_surface_get_stride(from) / 4;
+	const uint32_t *in = (const uint32_t *)cairo_image_surface_get_data(from);
+	uint32_t *out = (uint32_t *)cairo_image_surface_get_data(to);
+
+	for (int y = 0; y < height; y++) {
+		/* How far into the bottom colour this row is, 0 to 1. */
+		double part = blend > 0 ? (double)(y - split) / blend : y >= split;
+		part = part < 0 ? 0 : part > 1 ? 1 : part;
+		/* Whole numbers out of 256, as everywhere that writes pixels. */
+		uint32_t r = (uint32_t)(256 * (top.r + (bottom.r - top.r) * part));
+		uint32_t g = (uint32_t)(256 * (top.g + (bottom.g - top.g) * part));
+		uint32_t b = (uint32_t)(256 * (top.b + (bottom.b - top.b) * part));
+		for (int x = 0; x < width; x++) {
+			/* The transparency is left alone. cairo keeps colours already
+			 * multiplied by it, so making them darker is always allowed. */
+			uint32_t p = in[(size_t)y * stride + x];
+			out[(size_t)y * stride + x] = (p & 0xff000000u) |
+				((p >> 16 & 255) * r >> 8) << 16 |
+				((p >> 8 & 255) * g >> 8) << 8 |
+				((p & 255) * b >> 8);
+		}
+	}
+	cairo_surface_mark_dirty(to);
+}

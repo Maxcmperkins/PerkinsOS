@@ -233,13 +233,29 @@ static void build_texture(void) {
 
 struct rgb { int r, g, b; };
 
-static const struct rgb sky_zenith = { 22, 74, 158 };     /* deep blue overhead */
-static const struct rgb sky_low = { 150, 190, 228 };      /* paler lower down */
-static const struct rgb fog_colour = { 206, 220, 235 };   /* at the horizon */
-static const struct rgb sea_colour = { 26, 66, 112 };
-static const struct rgb sea_light = { 84, 122, 160 };
-static const struct rgb cloud_shade = { 128, 148, 180 };  /* facing away from the sun */
-static const struct rgb cloud_white = { 255, 253, 248 };  /* facing it */
+/* The colours by day and by night. */
+struct palette {
+	struct rgb zenith;       /* overhead */
+	struct rgb low;          /* paler lower down */
+	struct rgb fog;          /* at the horizon */
+	struct rgb sea, sea_light;
+	struct rgb cloud_shade;  /* facing away from the sun, or moon */
+	struct rgb cloud_lit;    /* facing it */
+	struct rgb cirrus;       /* the highest, thinnest cloud */
+};
+
+static const struct palette day = {
+	{ 22, 74, 158 }, { 150, 190, 228 }, { 206, 220, 235 },
+	{ 26, 66, 112 }, { 84, 122, 160 },
+	{ 128, 148, 180 }, { 255, 253, 248 }, { 255, 255, 255 },
+};
+static const struct palette night = {
+	{ 3, 5, 16 }, { 12, 20, 42 }, { 24, 34, 58 },
+	{ 3, 8, 18 }, { 12, 22, 40 },
+	{ 14, 20, 36 }, { 66, 80, 110 }, { 52, 62, 88 },
+};
+/* The ones in use: a mix of the two. See set_night(). */
+static struct palette now;
 
 /* Mix two colours; amount runs 0 (all a) to 256 (all b). */
 static struct rgb mix(struct rgb a, struct rgb b, int amount) {
@@ -290,8 +306,8 @@ static void build_colour_tables(void) {
 		int n = THICK_FROM + (i >> LIGHT_BITS) * THICK_RANGE / THICK_LEVELS;
 		int lit = (i & (LIGHT_LEVELS - 1)) * 256 / (LIGHT_LEVELS - 1);
 		/* Thick cloud scatters light about, so it is paler in shade too. */
-		struct rgb shade = mix(cloud_shade, cloud_white, ramp(n, 120, 220) / 4);
-		struct rgb cloud = mix(shade, cloud_white, lit);
+		struct rgb shade = mix(now.cloud_shade, now.cloud_lit, ramp(n, 120, 220) / 4);
+		struct rgb cloud = mix(shade, now.cloud_lit, lit);
 		cloud_colour[i] = pack(cloud);
 		/* Wide ramps: cloud that thins out gradually looks like vapour.
 		 * A narrow ramp looks cut out with scissors. */
@@ -307,14 +323,108 @@ static void build_colour_tables(void) {
 		double tall = ramp(n, 100, 225) / 256.0;
 		deck_height[n] = (int)(DECK_TOP * 256 * tall * (2 - tall));
 		/* A little variation in the sea so it isn't one flat colour. */
-		struct rgb sea = mix(sea_colour, sea_light, ramp(n, 60, 130) / 3);
+		struct rgb sea = mix(now.sea, now.sea_light, ramp(n, 60, 130) / 3);
 		for (int i = 0; i < DECK_LIGHTS; i++) {
 			/* Low parts of a cloud sit in the shadow of the rest. */
 			int lit = i * 256 / (DECK_LIGHTS - 1);
 			lit = lit * (112 + ramp(n, 104, 170) * 144 / 256) / 256;
 			lit += (256 - lit) * ramp(n, 130, 230) / 640;
-			struct rgb cloud = mix(cloud_shade, cloud_white, lit);
+			struct rgb cloud = mix(now.cloud_shade, now.cloud_lit, lit);
 			deck_colour[n][i] = pack(mix(sea, cloud, ramp(n, 96, 124)));
+		}
+	}
+}
+
+/* Mix the day and night colours, and work out everything made from them.
+ * It is a few thousand colours, so quick enough to do as dusk falls. */
+static double night_set;
+
+static void set_night(double amount) {
+	int part = (int)(amount * 256);
+	night_set = amount;
+	now.zenith = mix(day.zenith, night.zenith, part);
+	now.low = mix(day.low, night.low, part);
+	now.fog = mix(day.fog, night.fog, part);
+	now.sea = mix(day.sea, night.sea, part);
+	now.sea_light = mix(day.sea_light, night.sea_light, part);
+	now.cloud_shade = mix(day.cloud_shade, night.cloud_shade, part);
+	now.cloud_lit = mix(day.cloud_lit, night.cloud_lit, part);
+	now.cirrus = mix(day.cirrus, night.cirrus, part);
+	build_colour_tables();
+}
+
+/* ---- stars ---- */
+
+/* Each star has a fixed direction: so far round, and so far up. They are so
+ * far away that flying on does not move them, only turning does. */
+#define STAR_COUNT 900
+#define STAR_FIELD 2400.0  /* design units: where the pattern repeats */
+
+static struct star {
+	float across, up;    /* design units */
+	uint8_t brightness;
+	uint8_t tint;        /* 0 bluish to 255 reddish */
+	float phase;         /* so that they don't twinkle in step */
+} stars[STAR_COUNT];
+
+static void build_stars(void) {
+	for (int i = 0; i < STAR_COUNT; i++) {
+		struct star *star = &stars[i];
+		star->across = (float)(random_next() % 65536 / 65536.0 * STAR_FIELD);
+		star->up = 14 + random_next() % 65536 / 65536.0f * 560;
+		/* Squared twice: many faint ones, few bright ones. */
+		float b = (random_next() % 1000) / 1000.0f;
+		star->brightness = (uint8_t)(105 + 150 * b * b * b * b);
+		star->tint = random_next() % 256;
+		star->phase = (random_next() % 628) / 100.0f;
+	}
+}
+
+/* Add light to a pixel, without running over into the next colour. */
+static void add_light(uint32_t *pixel, int r, int g, int b) {
+	r += *pixel >> 16 & 255;
+	g += *pixel >> 8 & 255;
+	b += *pixel & 255;
+	*pixel = pack((struct rgb){ r > 255 ? 255 : r, g > 255 ? 255 : g,
+		b > 255 ? 255 : b });
+}
+
+static void draw_stars(uint32_t *pixels, int stride_pixels,
+		const struct sky_view *view) {
+	/* One degree of turn is 7.5 design units, the same lens as the
+	 * aircraft are seen through; 6 metres of drift is one degree. */
+	double turned = view->drift / 6 * 7.5;
+	for (int i = 0; i < STAR_COUNT; i++) {
+		const struct star *star = &stars[i];
+		double across = fmod(star->across - turned + STAR_FIELD, STAR_FIELD);
+		int x = (int)(across * view->scale);
+		int y = (int)(view->horizon - star->up * view->scale);
+		if (x < 0 || x + 1 >= view->width || y < 0 || y + 1 >= view->rows) {
+			continue;
+		}
+		uint32_t *pixel = pixels + (size_t)y * stride_pixels + x;
+
+		/* The sky is drawn already, cloud and all. Cloud is brighter than
+		 * the sky behind it, so the brighter this spot, the more hidden
+		 * the star. */
+		int clear = 256 - ((int)(*pixel >> 8 & 255) - now.zenith.g) * 5;
+		if (clear <= 0) {
+			continue;
+		}
+		if (clear > 256) clear = 256;
+		/* Air near the horizon dims them. */
+		int height = ramp((int)star->up, 14, 160);
+		double twinkle = 0.80 + 0.20 * sin(view->time * 5 + star->phase * 9);
+		int light = (int)(star->brightness * view->night * twinkle) *
+			clear / 256 * height / 256;
+		int r = light * (208 + star->tint * 47 / 255) / 256;
+		int b = light * (255 - star->tint * 60 / 255) / 256;
+		add_light(pixel, r, light * 236 / 256, b);
+		if (star->brightness > 150) {
+			/* The bright ones are bigger: some light on the neighbours. */
+			add_light(pixel + 1, r / 2, light / 2, b / 2);
+			add_light(pixel + stride_pixels, r / 2, light / 2, b / 2);
+			add_light(pixel + stride_pixels + 1, r / 3, light / 3, b / 3);
 		}
 	}
 }
@@ -390,7 +500,8 @@ void sky_init(void) {
 		return; /* already built */
 	}
 	build_texture();
-	build_colour_tables();
+	build_stars();
+	set_night(0);
 }
 
 /* ---- the cloud deck, in 3D ---- */
@@ -432,7 +543,7 @@ static void draw_deck(uint32_t *pixels, int stride_pixels,
 	}
 
 	const double focal = EYE_FOCAL * view->scale;
-	const uint32_t fog_pixel = pack(fog_colour);
+	const uint32_t fog_pixel = pack(now.fog);
 	/* How far we have flown. The texture repeats, so this can too, which
 	 * keeps the numbers small. */
 	const double flown = fmod(view->time * AIR_SPEED / DECK_METRES,
@@ -536,7 +647,11 @@ void sky_render(uint32_t *pixels, int stride_pixels, const struct sky_view *view
 	const double centre = view->width / 2.0;
 	/* Turning slides the layers sideways instead. Both are in metres. */
 	const double drift = view->drift, flown = view->time * AIR_SPEED;
-	const uint32_t fog_pixel = pack(fog_colour);
+	if (view->night != night_set) {
+		set_night(view->night);
+	}
+	const uint32_t fog_pixel = pack(now.fog);
+	const uint32_t cirrus_pixel = pack(now.cirrus);
 
 	/* The deck first; the loop below then lays loose fog over it. */
 	int first_row = (int)ceil(view->horizon);
@@ -574,11 +689,11 @@ void sky_render(uint32_t *pixels, int stride_pixels, const struct sky_view *view
 			 * the change happen low down. */
 			double height = up / 560;
 			if (height > 1) height = 1;
-			struct rgb blue = mix(sky_low, sky_zenith, (int)(256 * sqrt(height)));
+			struct rgb blue = mix(now.low, now.zenith, (int)(256 * sqrt(height)));
 			int fog = fog_at(up, 52);
 			uint32_t base = mix_packed(pack(blue), fog_pixel, fog);
 
-			/* High, slow cirrus (thin, so plain white), then lower, faster puffs under it. Both
+			/* High, slow cirrus (thin, so all one colour), then lower, faster puffs under it. Both
 			 * thin out towards the horizon, where we look at them
 			 * edge-on and they would turn into stripes. */
 			double distance = 1.0 / (-below + 6 * scale);
@@ -591,7 +706,7 @@ void sky_render(uint32_t *pixels, int stride_pixels, const struct sky_view *view
 			int far_strength = ramp((int)up, 6, 150) * 130 / 256;
 			int near_strength = ramp((int)up, 24, 190) * 225 / 256;
 			for (int i = 0; new_tables && i < TEXELS; i++) {
-				far_table[i] = mix_packed(base, 0xffffffffu,
+				far_table[i] = mix_packed(base, cirrus_pixel,
 					(cirrus_cover[i] * far_strength) >> 8);
 				near_colour[i] = mix_packed(cloud_colour[i], fog_pixel, fog);
 				near_cover[i] = (puff_cover[i] * near_strength) >> 8;
@@ -630,6 +745,10 @@ void sky_render(uint32_t *pixels, int stride_pixels, const struct sky_view *view
 			far.u += far.du;
 			near.u += near.du;
 		}
+	}
+
+	if (view->night > 0) {
+		draw_stars(pixels, stride_pixels, view);
 	}
 }
 

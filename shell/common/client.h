@@ -49,6 +49,11 @@ void draw_text(cairo_t *cr, const char *text, double x, double y_centre);
 /* Width in pixels that draw_text() would use for this text. */
 double text_width(cairo_t *cr, const char *text);
 
+/* Pick the font for text from outside, such as a song's title: the usual one,
+ * or, if it has letters that one lacks, one that has nearly all of them.
+ * `size` is as for FONT_SIZE() in theme.h. */
+void select_font_for(cairo_t *cr, const char *text, double size);
+
 /* Copy a name, cut to `most` characters with ".." if it is longer. */
 void shorten_name(const char *name, int most, char *out, size_t size);
 

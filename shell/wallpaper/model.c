@@ -549,6 +549,10 @@ void model_draw(int which, const struct model_pose *pose, uint32_t *frame,
 
 	/* Steps 1-3 for every vertex. */
 	struct shaded *shaded = malloc(mesh->vertex_count * sizeof(*shaded));
+	/* How much of daylight is left, for red, green and blue: 16384 is all. */
+	const int32_t night_r = (int32_t)(16384 * (1 - 0.80 * pose->night));
+	const int32_t night_g = (int32_t)(16384 * (1 - 0.75 * pose->night));
+	const int32_t night_b = (int32_t)(16384 * (1 - 0.62 * pose->night));
 	for (int i = 0; i < mesh->vertex_count; i++) {
 		const struct fixed_vertex *v = &mesh->fixed[i];
 		struct shaded *out = &shaded[i];
@@ -587,6 +591,10 @@ void model_draw(int which, const struct model_pose *pose, uint32_t *frame,
 			int32_t light_r = 4915 + (3277 * up >> 14) + (13107 * sunlight >> 14);
 			int32_t light_g = 5407 + (3932 * up >> 14) + (12780 * sunlight >> 14);
 			int32_t light_b = 6226 + (5571 * up >> 14) + (11796 * sunlight >> 14);
+			/* By night, the same shapes in a little blue moonlight. */
+			light_r = light_r * night_r >> 14;
+			light_g = light_g * night_g >> 14;
+			light_b = light_b * night_b >> 14;
 			red = v->r * light_r >> 14;
 			green = v->g * light_g >> 14;
 			blue = v->b * light_b >> 14;
@@ -596,7 +604,7 @@ void model_draw(int which, const struct model_pose *pose, uint32_t *frame,
 				 * repeatedly) is what makes the spot small and sharp. */
 				int32_t g1 = (nx * glint_axis[0] + ny * glint_axis[1] +
 					nz * glint_axis[2]) >> 14;
-				if (g1 > 0) {
+				if (g1 > 0 && pose->night < 0.5) {
 					int32_t g2 = g1 * g1 >> 14, g4 = g2 * g2 >> 14;
 					int32_t g8 = g4 * g4 >> 14, g16 = g8 * g8 >> 14;
 					int32_t glint = (g16 * g8 >> 14) * 230 >> 14;

@@ -17,6 +17,8 @@
 #define HUD_FAINT  0.04, 0.17, 0.08   /* fills and very quiet detail */
 #define HUD_PANEL  0.015, 0.06, 0.03  /* panel backgrounds */
 #define HUD_BLACK  0.005, 0.025, 0.012 /* the darkest background */
+#define HUD_AMBER  1.00, 0.68, 0.12   /* look at this: a caution, or a
+                                       * window that is out of sight */
 
 /* The font every PerkinsOS client draws with: VT323, a pixel font in the
  * style of an old computer terminal (/usr/share/fonts/vt323). It has no

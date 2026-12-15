@@ -2,6 +2,17 @@
  * perkinsos-dock: a bar along the bottom of the screen with a button for
  * the launcher, a button per app, and a clock.
  *
+ * It also knows which windows are open, because the compositor tells it
+ * (the wlr-foreign-toplevel-management protocol). A lamp on each button says
+ * how its app is doing:
+ *   off     not running: a click starts it
+ *   green   open: a click brings its window to the front
+ *   bright  the window in use: a click minimises it, or with several
+ *           windows goes to the next
+ *   amber   minimised: a click brings it back
+ * The middle mouse button always opens another window. An app that is open
+ * but not pinned gets a button at the end for as long as it is.
+ *
  * It is a Wayland client that uses the layer-shell protocol: instead of
  * asking for a window, it asks to be pinned to the bottom edge and for
  * other windows to be kept off it (an "exclusive zone").
@@ -13,28 +24,45 @@
  *      event carrying our real size
  *   4. on configure: draw a buffer that size, attach it, commit
  *   5. loop: redraw when the pointer moves over a button, one is pressed,
- *      or the minute changes; start a program when a button is clicked
+ *      a window opens, closes or changes, or the minute changes
  */
 #include <linux/input-event-codes.h> /* BTN_LEFT */
 #include <stdbool.h>
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "apps.h"
 #include "client.h"
 #include "theme.h"
+#include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define DOCK_HEIGHT 48
-#define BUTTON_WIDTH 120
+#define BUTTON_WIDTH 120     /* narrower when there is not room for all */
+#define BUTTON_WIDTH_MIN 40
 #define BUTTON_HEIGHT 34
 #define BUTTON_GAP 8
 
-/* Button 0 is the launcher; buttons 1.. are the pinned apps (see
- * common/apps.h), loaded once in main(). */
-static struct app_list pinned;
-#define BUTTON_COUNT (pinned.count + 1)
+#define CLOCK_WIDTH 96
+#define CLOCK_SPACE (CLOCK_WIDTH + 34)  /* with its frame and fastener */
+
+/* Button 0 is the launcher; then the pinned apps (see common/apps.h),
+ * loaded once in main(); then apps that are open but not pinned. */
+static struct app_list pinned, extra;
+#define BUTTON_COUNT (1 + pinned.count + extra.count)
+
+/* One open window, as the compositor describes it. */
+struct window {
+	struct wl_list link;       /* dock.windows */
+	struct dock *dock;
+	struct zwlr_foreign_toplevel_handle_v1 *handle;
+	char app_id[64];
+	bool minimized, focused;
+	unsigned int focused_order; /* the higher, the more recently in use */
+};
 
 struct dock {
 	/* Globals: objects the compositor offers to every client. */
@@ -44,6 +72,10 @@ struct dock {
 	struct zwlr_layer_shell_v1 *layer_shell;
 	struct wl_seat *seat;                  /* input devices */
 	struct wl_pointer *pointer;
+	struct zwlr_foreign_toplevel_manager_v1 *toplevel_manager;
+
+	struct wl_list windows;       /* struct window.link, oldest first */
+	unsigned int focus_count;     /* for window.focused_order */
 
 	/* Our one surface and its layer-shell role. */
 	struct wl_surface *surface;
@@ -51,36 +83,153 @@ struct dock {
 	struct buffer *buffer;
 	int width, height; /* 0 until the first configure */
 
+	double pointer_x, pointer_y;  /* -1, -1 when it is elsewhere */
 	int hover;      /* index of the button under the pointer, or -1 */
 	int pressed;    /* the button held down by the mouse, or -1 */
 	bool running;
 };
 
-static const char *button_label(int index) {
-	return index == 0 ? "APPS" : pinned.items[index - 1].name;
+/* The app a button is for. Not for button 0. */
+static struct app *button_app(int index) {
+	index--;
+	return index < pinned.count ? &pinned.items[index] :
+		&extra.items[index - pinned.count];
 }
 
-static const char *button_command(int index) {
-	return index == 0 ? LAUNCHER_COMMAND : pinned.items[index - 1].command;
+static const char *button_label(int index) {
+	return index == 0 ? "APPS" : button_app(index)->name;
+}
+
+/* How wide each button is, so that they all fit left of the clock. */
+static int button_width(const struct dock *dock) {
+	int each = (dock->width - CLOCK_SPACE - BUTTON_GAP) / BUTTON_COUNT -
+		BUTTON_GAP;
+	if (each > BUTTON_WIDTH) {
+		return BUTTON_WIDTH;
+	}
+	return each < BUTTON_WIDTH_MIN ? BUTTON_WIDTH_MIN : each;
 }
 
 /* Left edge of button `index`, in surface coordinates. */
-static int button_x(int index) {
-	return BUTTON_GAP + index * (BUTTON_WIDTH + BUTTON_GAP);
+static int button_x(const struct dock *dock, int index) {
+	return BUTTON_GAP + index * (button_width(dock) + BUTTON_GAP);
 }
 
-/* Which button contains this x coordinate? -1 for none. */
-static int button_at(double x, double y) {
+/* Which button contains this point? -1 for none. */
+static int button_at(const struct dock *dock, double x, double y) {
 	int top = (DOCK_HEIGHT - BUTTON_HEIGHT) / 2;
 	if (y < top || y >= top + BUTTON_HEIGHT) {
 		return -1;
 	}
 	for (int i = 0; i < BUTTON_COUNT; i++) {
-		if (x >= button_x(i) && x < button_x(i) + BUTTON_WIDTH) {
+		int left = button_x(dock, i);
+		if (x >= left && x < left + button_width(dock)) {
 			return i;
 		}
 	}
 	return -1;
+}
+
+/* ---- which windows belong to a button ---- */
+
+enum lamp { LAMP_OFF, LAMP_MINIMIZED, LAMP_OPEN, LAMP_FOCUSED };
+
+/* The lamp for a button: the best state any of its windows is in. */
+static enum lamp button_lamp(const struct dock *dock, int index) {
+	enum lamp lamp = LAMP_OFF;
+	struct window *window;
+	wl_list_for_each(window, &dock->windows, link) {
+		if (index == 0 || !app_owns_window(button_app(index), window->app_id)) {
+			continue;
+		}
+		enum lamp this = window->focused ? LAMP_FOCUSED :
+			window->minimized ? LAMP_MINIMIZED : LAMP_OPEN;
+		if (this > lamp) {
+			lamp = this;
+		}
+	}
+	return lamp;
+}
+
+/* A button was clicked: start its app, or deal with its windows. */
+static void button_clicked(struct dock *dock, int index, bool new_window) {
+	if (index == 0) {
+		spawn(LAUNCHER_COMMAND);
+		return;
+	}
+	const struct app *app = button_app(index);
+	/* Find the window in use, and the ones used last and longest ago. */
+	struct window *window, *focused = NULL, *latest = NULL, *oldest = NULL;
+	wl_list_for_each(window, &dock->windows, link) {
+		if (!app_owns_window(app, window->app_id)) {
+			continue;
+		}
+		if (window->focused) {
+			focused = window;
+		}
+		if (latest == NULL || window->focused_order > latest->focused_order) {
+			latest = window;
+		}
+		if (oldest == NULL || window->focused_order < oldest->focused_order) {
+			oldest = window;
+		}
+	}
+	if (latest == NULL || new_window) {
+		spawn(app->command);
+	} else if (focused == NULL) {
+		zwlr_foreign_toplevel_handle_v1_activate(latest->handle, dock->seat);
+	} else if (focused != oldest) {
+		/* Several windows: each click goes to the one not seen for the
+		 * longest, so clicking on goes round them all. */
+		zwlr_foreign_toplevel_handle_v1_activate(oldest->handle, dock->seat);
+	} else {
+		zwlr_foreign_toplevel_handle_v1_set_minimized(focused->handle);
+	}
+}
+
+/* Work out which open apps need a button of their own. */
+static void update_extra(struct dock *dock) {
+	struct app_list old = extra;
+	extra = (struct app_list){ 0 };
+	struct window *window;
+	wl_list_for_each(window, &dock->windows, link) {
+		bool has_button = window->app_id[0] == '\0';
+		for (int i = 1; i < BUTTON_COUNT && !has_button; i++) {
+			has_button = app_owns_window(button_app(i), window->app_id);
+		}
+		if (has_button) {
+			continue;
+		}
+		/* Until we find out more, it is called what its window says. */
+		struct app app = { 0 };
+		snprintf(app.name, sizeof(app.name), "%.40s", window->app_id);
+		for (char *c = app.name; *c != '\0'; c++) {
+			*c = (char)toupper((unsigned char)*c);
+		}
+		snprintf(app.id, sizeof(app.id), "%s", window->app_id);
+
+		/* It had a button already? Otherwise look through the installed
+		 * apps. That reads many files, so only for a new one. */
+		struct app_list installed = { 0 };
+		const struct app_list *search = &old;
+		bool found = false;
+		for (int round = 0; round < 2 && !found; round++) {
+			for (int i = 0; i < search->count && !found; i++) {
+				found = app_owns_window(&search->items[i], window->app_id);
+				if (found) {
+					app = search->items[i];
+				}
+			}
+			if (!found && round == 0) {
+				apps_load_installed(&installed);
+				search = &installed;
+			}
+		}
+		apps_free(&installed);
+		extra.items = realloc(extra.items, (extra.count + 1) * sizeof(app));
+		extra.items[extra.count++] = app;
+	}
+	apps_free(&old);
 }
 
 /* ---- drawing ----
@@ -142,14 +291,16 @@ static void draw_panel(struct buffer *buffer) {
 	cairo_fill(cr);
 }
 
-static void draw_button(cairo_t *cr, int index, bool hover, bool pressed) {
-	double x = button_x(index), y = (DOCK_HEIGHT - BUTTON_HEIGHT) / 2 + 1;
-	draw_recess(cr, x, y, BUTTON_WIDTH, BUTTON_HEIGHT);
+static void draw_button(const struct dock *dock, cairo_t *cr, int index,
+		bool hover, bool pressed) {
+	double width = button_width(dock);
+	double x = button_x(dock, index), y = (DOCK_HEIGHT - BUTTON_HEIGHT) / 2 + 1;
+	draw_recess(cr, x, y, width, BUTTON_HEIGHT);
 
 	/* The cap. Pressed, it is further in: smaller, lower, and darker. */
 	double in = pressed ? 4 : 2.5, down = pressed ? 1 : 0;
 	double cx = x + in, cy = y + in + down;
-	double cw = BUTTON_WIDTH - 2 * in, ch = BUTTON_HEIGHT - 2 * in;
+	double cw = width - 2 * in, ch = BUTTON_HEIGHT - 2 * in;
 	rounded_rect(cr, cx, cy, cw, ch, 4);
 	if (pressed) {
 		set_greys(cr, cy, cy + ch, 0.06, 0.10);
@@ -183,9 +334,26 @@ static void draw_button(cairo_t *cr, int index, bool hover, bool pressed) {
 	}
 	cairo_new_path(cr);
 
+	/* The lamp: a strip along the bottom of the cap. */
+	enum lamp lamp = button_lamp(dock, index);
+	if (lamp != LAMP_OFF) {
+		double length = lamp == LAMP_FOCUSED ? cw - 16 : 22;
+		if (lamp == LAMP_MINIMIZED) {
+			cairo_set_source_rgb(cr, HUD_AMBER);
+		} else {
+			cairo_set_source_rgba(cr, HUD_GREEN, lamp == LAMP_FOCUSED ? 1 : 0.7);
+		}
+		cairo_rectangle(cr, cx + (cw - length) / 2, cy + ch - 3.5, length, 2);
+		cairo_fill(cr);
+	}
+
+	/* As much of the name as there is room for. */
 	char label[16];
-	shorten_name(button_label(index), 14, label, sizeof(label));
+	int most = 14;
 	cairo_set_font_size(cr, FONT_SIZE(11.5));
+	do {
+		shorten_name(button_label(index), most, label, sizeof(label));
+	} while (text_width(cr, label) > cw - 10 && --most > 2);
 	if (pressed) {
 		cairo_set_source_rgb(cr, HUD_BLACK);
 	} else {
@@ -196,7 +364,6 @@ static void draw_button(cairo_t *cr, int index, bool hover, bool pressed) {
 
 /* The clock: a small screen let into the panel. The VM's clock runs on
  * UTC, which aviation writes with a Z ("Zulu time"). */
-#define CLOCK_WIDTH 96
 
 static void draw_clock(cairo_t *cr, int width) {
 	double x = width - CLOCK_WIDTH - 22, y = (DOCK_HEIGHT - BUTTON_HEIGHT) / 2 + 1;
@@ -251,7 +418,7 @@ static void draw(struct dock *dock) {
 	cairo_select_font_face(cr, UI_FONT, CAIRO_FONT_SLANT_NORMAL,
 		CAIRO_FONT_WEIGHT_NORMAL);
 	for (int i = 0; i < BUTTON_COUNT; i++) {
-		draw_button(cr, i, i == dock->hover, i == dock->pressed);
+		draw_button(dock, cr, i, i == dock->hover, i == dock->pressed);
 	}
 	draw_clock(cr, dock->width);
 
@@ -295,7 +462,10 @@ static const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
 
 /* ---- pointer events ---- */
 
-static void set_hover(struct dock *dock, int hover) {
+static void pointer_moved(struct dock *dock, double x, double y) {
+	dock->pointer_x = x;
+	dock->pointer_y = y;
+	int hover = button_at(dock, x, y);
 	if (hover != dock->hover) {
 		dock->hover = hover;
 		draw(dock); /* repaint so the highlight follows the pointer */
@@ -306,7 +476,7 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
 		uint32_t serial, struct wl_surface *surface,
 		wl_fixed_t x, wl_fixed_t y) {
 	/* Coordinates arrive as fixed-point numbers; convert to doubles. */
-	set_hover(data, button_at(wl_fixed_to_double(x), wl_fixed_to_double(y)));
+	pointer_moved(data, wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 
 static void pointer_leave(void *data, struct wl_pointer *pointer,
@@ -316,27 +486,28 @@ static void pointer_leave(void *data, struct wl_pointer *pointer,
 	struct dock *dock = data;
 	dock->pressed = -1;
 	dock->hover = -1;
+	dock->pointer_x = dock->pointer_y = -1;
 	draw(dock);
 }
 
 static void pointer_motion(void *data, struct wl_pointer *pointer,
 		uint32_t time, wl_fixed_t x, wl_fixed_t y) {
-	set_hover(data, button_at(wl_fixed_to_double(x), wl_fixed_to_double(y)));
+	pointer_moved(data, wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 
 static void pointer_button(void *data, struct wl_pointer *pointer,
 		uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
 	struct dock *dock = data;
-	if (button != BTN_LEFT) {
+	if (button != BTN_LEFT && button != BTN_MIDDLE) {
 		return;
 	}
-	/* Act on press of the left button over a button, which stays down
+	/* Act on press of the mouse button over a button, which stays down
 	 * until the mouse button is let go. */
 	bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
 	dock->pressed = down ? dock->hover : -1;
 	draw(dock);
 	if (dock->pressed >= 0) {
-		spawn(button_command(dock->pressed));
+		button_clicked(dock, dock->pressed, button == BTN_MIDDLE);
 	}
 }
 
@@ -351,6 +522,101 @@ static const struct wl_pointer_listener pointer_listener = {
 	.motion = pointer_motion,
 	.button = pointer_button,
 	.axis = pointer_axis,
+};
+
+/* ---- the windows ----
+ *
+ * The manager announces each window with a "handle". Its details follow as
+ * separate events, then "done": only then do we look at them all together,
+ * so nothing is drawn from half a description. */
+
+static void windows_changed(struct dock *dock) {
+	update_extra(dock);
+	/* The buttons may have moved under a pointer that did not. */
+	dock->hover = button_at(dock, dock->pointer_x, dock->pointer_y);
+	draw(dock);
+}
+
+static void window_title(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle, const char *title) {
+}
+
+static void window_app_id(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle, const char *app_id) {
+	struct window *window = data;
+	snprintf(window->app_id, sizeof(window->app_id), "%s", app_id);
+}
+
+static void window_output(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle,
+		struct wl_output *output) {
+}
+
+static void window_state(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle,
+		struct wl_array *states) {
+	/* A list of what is true of the window now; what is missing is not. */
+	struct window *window = data;
+	bool was_focused = window->focused;
+	window->minimized = window->focused = false;
+	uint32_t *state;
+	wl_array_for_each(state, states) {
+		if (*state == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) {
+			window->minimized = true;
+		} else if (*state == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) {
+			window->focused = true;
+		}
+	}
+	if (window->focused && !was_focused) {
+		window->focused_order = ++window->dock->focus_count;
+	}
+}
+
+static void window_done(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle) {
+	struct window *window = data;
+	windows_changed(window->dock);
+}
+
+static void window_closed(void *data,
+		struct zwlr_foreign_toplevel_handle_v1 *handle) {
+	struct window *window = data;
+	struct dock *dock = window->dock;
+	wl_list_remove(&window->link);
+	zwlr_foreign_toplevel_handle_v1_destroy(handle);
+	free(window);
+	windows_changed(dock);
+}
+
+static const struct zwlr_foreign_toplevel_handle_v1_listener window_listener = {
+	.title = window_title,
+	.app_id = window_app_id,
+	.output_enter = window_output,
+	.output_leave = window_output,
+	.state = window_state,
+	.done = window_done,
+	.closed = window_closed,
+};
+
+static void manager_toplevel(void *data,
+		struct zwlr_foreign_toplevel_manager_v1 *manager,
+		struct zwlr_foreign_toplevel_handle_v1 *handle) {
+	struct dock *dock = data;
+	struct window *window = calloc(1, sizeof(*window));
+	window->dock = dock;
+	window->handle = handle;
+	wl_list_insert(dock->windows.prev, &window->link); /* at the end */
+	zwlr_foreign_toplevel_handle_v1_add_listener(handle, &window_listener,
+		window);
+}
+
+static void manager_finished(void *data,
+		struct zwlr_foreign_toplevel_manager_v1 *manager) {
+}
+
+static const struct zwlr_foreign_toplevel_manager_v1_listener manager_listener = {
+	.toplevel = manager_toplevel,
+	.finished = manager_finished,
 };
 
 /* ---- seat events ---- */
@@ -388,6 +654,12 @@ static void registry_global(void *data, struct wl_registry *registry,
 	} else if (strcmp(interface, wl_seat_interface.name) == 0) {
 		dock->seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
 		wl_seat_add_listener(dock->seat, &seat_listener, dock);
+	} else if (strcmp(interface,
+			zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
+		dock->toplevel_manager = wl_registry_bind(registry, name,
+			&zwlr_foreign_toplevel_manager_v1_interface, 1);
+		zwlr_foreign_toplevel_manager_v1_add_listener(dock->toplevel_manager,
+			&manager_listener, dock);
 	}
 }
 
@@ -402,7 +674,9 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 int main(void) {
-	struct dock dock = { .hover = -1, .pressed = -1, .running = true };
+	struct dock dock = { .hover = -1, .pressed = -1, .running = true,
+		.pointer_x = -1, .pointer_y = -1 };
+	wl_list_init(&dock.windows);
 	apps_load_pinned(&pinned);
 
 	/* NULL: connect to the compositor named by $WAYLAND_DISPLAY. */

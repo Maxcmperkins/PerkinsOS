@@ -1,5 +1,5 @@
 /*
- * perkinsos-wallpaper is split over ten files:
+ * perkinsos-wallpaper is split over eleven files:
  *   main.c   talking to the compositor: surface, buffers, frame timing, mouse
  *   scene.c  drawing one frame: HUD, cockpit, instruments
  *   sky.c    the view outside, written pixel by pixel
@@ -10,12 +10,14 @@
  *   startup.c  the cockpit powering up
  *   procs.c  reading the list of running programs from /proc
  *   battery.c  reading the battery from /sys, for the FUEL dial
+ *   status.c  reading what other programs found out: radios, music, night
  * This header is what they share.
  */
 #ifndef PERKINSOS_WALLPAPER_H
 #define PERKINSOS_WALLPAPER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <cairo.h>
 
@@ -72,6 +74,38 @@ double battery_fuel(const struct battery *battery);
 /* Low and not charging. Never on a machine without a battery. */
 bool battery_bingo(const struct battery *battery);
 
+/* ---- status.c: what other programs have found out ---- */
+
+enum radio { RADIO_NONE, RADIO_OFF, RADIO_ON }; /* NONE: no such device */
+enum music { MUSIC_NONE, MUSIC_PAUSED, MUSIC_PLAYING };
+
+struct status {
+	enum radio wifi, bluetooth;
+	char wifi_name[128];       /* empty if not connected */
+	int wifi_signal;           /* 0..100 */
+	bool wired;                /* on the network by cable */
+	char bluetooth_name[256];  /* a connected device, or empty */
+	bool airplane;             /* every radio is off */
+
+	enum music music;
+	char title[256], artist[256];
+
+	/* The last change of volume or brightness, and seconds since then. */
+	char level_name[16];       /* VOLUME, MICROPHONE or BRIGHTNESS */
+	int level;                 /* 0..100 */
+	bool level_muted;
+	double level_age;
+
+	bool night;                /* is it dark outside? */
+
+	double sampled_at, weather_at;
+};
+
+/* Read the files again, each as often as it needs. */
+void status_update(struct status *status, double now);
+/* The music as one line, "Artist - Title". */
+void status_music_line(const struct status *status, char *line, size_t size);
+
 /* ---- sky.c: the view outside, and fast image overlay ---- */
 
 struct sky_view {
@@ -80,6 +114,7 @@ struct sky_view {
 	double drift;      /* how far we have slid sideways, in metres */
 	double time;       /* seconds; drives the motion */
 	double scale;      /* screen pixels per design unit (see scene.c) */
+	double night;      /* 0 is day, 1 is night, between is dusk */
 };
 
 /* Build the cloud texture. Call once before sky_render(). */
@@ -115,6 +150,14 @@ void overlay_blit(const struct overlay *overlay, uint32_t *pixels,
 void surface_light(cairo_surface_t *image, cairo_surface_t *relief,
 	double scale);
 
+/* A colour to multiply by: 1, 1, 1 changes nothing. */
+struct tint { double r, g, b; };
+
+/* Copy a picture to another of the same size, multiplied by `top` down to
+ * row `split`, then blending over `blend` rows into `bottom`. */
+void surface_tint(cairo_surface_t *to, cairo_surface_t *from,
+	struct tint top, struct tint bottom, int split, int blend);
+
 /* ---- model.c: the aircraft ---- */
 
 enum { MODEL_F35, MODEL_TYPHOON, MODEL_COUNT };
@@ -131,6 +174,7 @@ struct model_pose {
 	double screen_x, screen_y;
 	double glow;   /* brightness of the exhaust, around 1.0 */
 	double flame;  /* length of the afterburner flame, around 1.0 */
+	double night;  /* 0 is day, 1 is night */
 };
 
 /* Load the aircraft. Call once before model_draw(). An
@@ -156,10 +200,10 @@ void vapour_trail(const struct model_pose *pose, const double tip[3],
 
 /* ---- pages.c: the centre display ---- */
 
-enum { PAGE_HOME, PAGE_APPS, PAGE_SYSTEM };
+enum { PAGE_HOME, PAGE_APPS, PAGE_SYSTEM, PAGE_COMMS };
 
 /* Buttons round the display. Their slots are 0 to PAGE_KEYS - 1; higher
- * slots are entries in the list on the APPS page. */
+ * slots are entries in the list on the APPS page, or switches on COMMS. */
 #define PAGE_KEYS 10
 
 struct pages {
@@ -169,6 +213,11 @@ struct pages {
 	struct app_list all;       /* read each time APPS is opened */
 	struct machine machine;    /* SYSTEM: the figures, */
 	double machine_read_at;    /* and when they were read; 0 means never */
+	struct status status;      /* COMMS: radios and music */
+	/* The switch just pressed, or -1. It says SWITCHING until the radio
+	 * has changed from `switching_from`, or long enough has passed. */
+	int switching, switching_from;
+	double switching_at;       /* 0: not drawn since the press */
 };
 
 /* Where the display's glass is, in design units. */
@@ -188,6 +237,11 @@ int pages_slot_at(const struct pages *pages, const struct page_area *area,
 /* Draw what is between the rows of names. PAGE_HOME is scene.c's. */
 void pages_draw(struct pages *pages, cairo_t *cr,
 	const struct page_area *area, int hover, double t);
+
+/* Draw text from outside (a song, a network), in any alphabet, cut to fit in
+ * `width`. */
+void draw_outside_text(cairo_t *cr, const char *text, double size, double x,
+	double y, double width);
 
 /* ---- startup.c: the cockpit powering up ---- */
 
@@ -219,6 +273,9 @@ struct scene {
 	 * CPU, so the less that is redrawn the better. */
 	cairo_surface_t *cockpit;
 	struct overlay *cockpit_overlay;
+	/* How that and the pictures below look by day. The ones that are shown
+	 * are made from these, dimmer and tinted as night falls. */
+	cairo_surface_t *cockpit_day, *glass_day, *sunlight_day, *behind_day;
 	/* The same for the glass over the screens and dials, which goes on
 	 * after the needles: they are behind it. */
 	cairo_surface_t *glass;
@@ -258,6 +315,17 @@ struct scene {
 	bool started;
 	double started_at;
 	double now;             /* the time of the last frame */
+
+	/* How dark it is: 0 day to 1 night. It follows status.night slowly.
+	 * The cached pictures were tinted for `tinted`. */
+	double night, tinted;
+
+	/* The tape on the HUD slides to a new volume rather than jumping. */
+	double level_shown;
+	double level_shown_at;  /* the last frame it was on show */
+
+	/* Where the lights on the aircraft's wing tips are, in screen pixels. */
+	struct lamp { bool present; double x, y; } lamps[MODEL_COUNT][2];
 
 	/* The key last pressed, and when. Also the page that was showing in
 	 * the last frame, and when it last changed, for the redrawing effect. */

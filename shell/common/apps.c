@@ -9,8 +9,8 @@
  *   Exec=firefox %u
  *
  * The format is the freedesktop.org "Desktop Entry Specification". We read
- * only what we need from the [Desktop Entry] section: Name, Exec, and the
- * keys that say an entry should not be shown.
+ * only what we need from the [Desktop Entry] section: Name, Exec,
+ * StartupWMClass, and the keys that say an entry should not be shown.
  *
  * The files live in an "applications" folder inside each of the system's
  * data folders, which the XDG Base Directory Specification names:
@@ -25,13 +25,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "apps.h"
 
 /* Apps that are always present, first on the dock. */
 static const struct app builtin[] = {
-	{ "TERMINAL", "foot" },
-	{ "SYSTEM INFO", "perkinsos-sysinfo" },
+	{ "TERMINAL", "foot", .id = "foot" },
+	{ "SYSTEM INFO", "perkinsos-sysinfo", .id = "perkinsos-sysinfo" },
 };
 #define BUILTIN_COUNT ((int)(sizeof(builtin) / sizeof(builtin[0])))
 
@@ -105,6 +106,28 @@ void apps_free(struct app_list *list) {
 	list->count = 0;
 }
 
+/*
+ * A window says which app it belongs to with its "app id". It should be the
+ * name of the app's .desktop file, but many apps get it slightly wrong, so
+ * these all count, in capitals or not:
+ *   the .desktop file's name                  org.inkscape.Inkscape
+ *   its StartupWMClass                        Blender
+ *   for a snap, whose file is called          spotify_spotify
+ *   SNAP_APP, the part before the _           spotify
+ */
+bool app_owns_window(const struct app *app, const char *window_app_id) {
+	if (window_app_id[0] == '\0' || app->id[0] == '\0') {
+		return false;
+	}
+	if (strcasecmp(window_app_id, app->id) == 0 ||
+			strcasecmp(window_app_id, app->window_class) == 0) {
+		return true;
+	}
+	size_t length = strcspn(app->id, "_");
+	return app->id[length] == '_' && strlen(window_app_id) == length &&
+		strncasecmp(window_app_id, app->id, length) == 0;
+}
+
 /* ---- reading one .desktop file ---- */
 
 /*
@@ -135,6 +158,7 @@ static bool read_desktop_file(const char *path, struct app *app) {
 		return false;
 	}
 	char line[1024], name[sizeof(app->name)] = "", exec[sizeof(app->command)] = "";
+	char window_class[sizeof(app->window_class)] = "";
 	bool in_entry = false, is_application = false, hidden = false;
 	bool needs_terminal = false;
 
@@ -158,6 +182,8 @@ static bool read_desktop_file(const char *path, struct app *app) {
 			copy_text(name, sizeof(name), value);
 		} else if (strcmp(key, "Exec") == 0) {
 			copy_text(exec, sizeof(exec), value);
+		} else if (strcmp(key, "StartupWMClass") == 0) {
+			copy_text(window_class, sizeof(window_class), value);
 		} else if (strcmp(key, "Type") == 0) {
 			is_application = strcmp(value, "Application") == 0;
 		} else if (strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0) {
@@ -179,6 +205,14 @@ static bool read_desktop_file(const char *path, struct app *app) {
 		name[i] = (char)toupper((unsigned char)name[i]);
 	}
 	copy_text(app->name, sizeof(app->name), name);
+	copy_text(app->window_class, sizeof(app->window_class), window_class);
+	/* The id is the last part of the path, without ".desktop". */
+	const char *slash = strrchr(path, '/');
+	copy_text(app->id, sizeof(app->id), slash != NULL ? slash + 1 : path);
+	char *ending = strstr(app->id, ".desktop");
+	if (ending != NULL) {
+		*ending = '\0';
+	}
 	/* A text-mode program needs a terminal window to run in. */
 	const char *prefix = needs_terminal ? "foot " : "";
 	copy_text(app->command, sizeof(app->command), prefix);

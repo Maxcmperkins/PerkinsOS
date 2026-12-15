@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "client.h"
+#include "theme.h"
 
 struct buffer *buffer_create(struct wl_shm *shm, int width, int height) {
 	/* 4 bytes per pixel. "stride" is the number of bytes in one row. */
@@ -130,6 +131,24 @@ double text_width(cairo_t *cr, const char *text) {
 	cairo_text_extents_t extents;
 	cairo_text_extents(cr, text, &extents);
 	return extents.x_advance;
+}
+
+void select_font_for(cairo_t *cr, const char *text, double size) {
+	/* VT323 has the Latin alphabet with its accents. In UTF-8 the first byte
+	 * of a letter says roughly which alphabet it is from: CD to DF is Greek,
+	 * Cyrillic, Hebrew and Arabic, and E3 up is Japanese, Chinese, Korean and
+	 * so on. Later bytes of a letter are 80 to BF, so never match. */
+	const char *font = UI_FONT;
+	double pixels = FONT_SIZE(size);
+	for (const unsigned char *c = (const unsigned char *)text; *c != 0; c++) {
+		if ((*c >= 0xcd && *c <= 0xdf) || *c >= 0xe3) {
+			font = "Noto Sans CJK JP";
+			pixels = size; /* it is not as small as VT323 */
+		}
+	}
+	cairo_select_font_face(cr, font, CAIRO_FONT_SLANT_NORMAL,
+		CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, pixels);
 }
 
 void shorten_name(const char *name, int most, char *out, size_t size) {

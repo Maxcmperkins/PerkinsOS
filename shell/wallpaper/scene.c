@@ -67,7 +67,6 @@ static const struct colour bezel_top = { 0.155, 0.16, 0.175 };
 static const struct colour bezel_low = { 0.085, 0.09, 0.10 };
 static const struct colour glass_black = { 0.000, 0.030, 0.014 }; /* a screen, off */
 
-#define CAUTION_AMBER 1.00, 0.68, 0.12
 #define PLACARD 0.78, 0.80, 0.78   /* white stencilled lettering */
 
 static void set_colour(cairo_t *cr, struct colour c) {
@@ -262,6 +261,7 @@ static void draw_formation(struct scene *scene, const struct layout *l,
 				0.04 * sin(t * 47 + phase * 5),
 			.flame = 1.0 + 0.05 * sin(t * 37 + phase * 7) +
 				0.04 * sin(t * 23 + phase),
+			.night = scene->night,
 		};
 		model_draw(wingman->model, &pose, pixels, stride_pixels,
 			scene->width, scene->height);
@@ -275,7 +275,45 @@ static void draw_formation(struct scene *scene, const struct layout *l,
 			if (model_wing_tip(wingman->model, side, &pose, tip)) {
 				vapour_trail(&pose, tip, strength, t, pixels, stride_pixels,
 					scene->width, rows);
+				struct lamp *lamp = &scene->lamps[i][side];
+				lamp->x = pose.screen_x + pose.focal * tip[0] / tip[2];
+				lamp->y = pose.screen_y - pose.focal * tip[1] / tip[2];
+				lamp->present = true;
 			}
+		}
+	}
+}
+
+/* At night, the lights on their wing tips: red on the left, green on the
+ * right, so that anyone who sees them knows which way they are going. */
+static void draw_wing_lights(const struct scene *scene, cairo_t *cr) {
+	if (scene->night <= 0) {
+		return;
+	}
+	for (int i = 0; i < MODEL_COUNT; i++) {
+		for (int side = 0; side < 2; side++) {
+			const struct lamp *lamp = &scene->lamps[i][side];
+			if (!lamp->present) {
+				continue;
+			}
+			/* A small bright middle in a wide faint glow. Each stop is how
+			 * far out, and how strong. */
+			static const double stops[][2] = {
+				{ 0, 1 }, { 0.13, 0.85 }, { 0.22, 0.22 }, { 1, 0 },
+			};
+			double reach = 13 * scene->scale;
+			struct colour c = side == 0 ? (struct colour){ 1, 0.16, 0.10 } :
+				(struct colour){ 0.20, 1, 0.45 };
+			cairo_pattern_t *glow = cairo_pattern_create_radial(lamp->x,
+				lamp->y, 0, lamp->x, lamp->y, reach);
+			for (size_t k = 0; k < sizeof(stops) / sizeof(stops[0]); k++) {
+				cairo_pattern_add_color_stop_rgba(glow, stops[k][0],
+					c.r, c.g, c.b, stops[k][1] * scene->night);
+			}
+			cairo_set_source(cr, glow);
+			circle(cr, lamp->x, lamp->y, reach);
+			cairo_fill(cr);
+			cairo_pattern_destroy(glow);
 		}
 	}
 }
@@ -340,10 +378,49 @@ static void hud_text_centred(cairo_t *cr, const char *text, double x,
 	hud_text(cr, text, x - text_width(cr, text) / 2, y_centre, outline);
 }
 
+/* How long a tape stays after the last key press. */
+#define LEVEL_SECONDS 1.8
+
+static bool level_showing(const struct status *status) {
+	return status->level_age >= 0 && status->level_age < LEVEL_SECONDS;
+}
+
+/* The volume or brightness, as a tape: a strip of numbers that slides
+ * behind a fixed box with the exact value in it. Real HUDs show speed and
+ * height like this. `x` is the edge of the strip nearest the middle, and
+ * `out` is 1 if it is on the right of the glass, -1 on the left. */
+#define TAPE_UNITS 1.5   /* design units to one percent */
+#define TAPE_HALF 72     /* how far it reaches above and below the box */
+
+static void draw_level_tape(cairo_t *cr, const struct scene *scene,
+		const struct layout *l, double x, int out, bool outline) {
+	cairo_set_font_size(cr, FONT_SIZE(10));
+	for (int percent = 0; percent <= 100; percent += 5) {
+		/* More is up. */
+		double y = l->aim_y - (percent - scene->level_shown) * TAPE_UNITS;
+		double from_box = fabs(y - l->aim_y);
+		if (from_box > TAPE_HALF || from_box < 14) {
+			continue;
+		}
+		bool major = percent % 20 == 0;
+		line(cr, x, y, x + out * (major ? 9 : 5), y);
+		if (major && from_box > 20) {
+			char label[8];
+			snprintf(label, sizeof(label), "%d", percent);
+			hud_text(cr, label, out > 0 ? x + 13 :
+				x - 13 - text_width(cr, label), y, outline);
+		}
+	}
+	/* What it is, above: the first three letters are VOL, MIC or BRI. */
+	char name[4];
+	snprintf(name, sizeof(name), "%.3s", scene->pages.status.level_name);
+	hud_text_centred(cr, name, x + out * 16, l->aim_y - TAPE_HALF - 12, outline);
+}
+
 /* In whatever colour and line width are set. With outline, text is
  * drawn as the edge round the letters instead of the letters. */
-static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
-		const struct flight *f, bool outline) {
+static void draw_hud_symbols(cairo_t *cr, const struct scene *scene,
+		const struct layout *l, const struct flight *f, bool outline) {
 	cairo_set_font_size(cr, FONT_SIZE(11));
 
 	/* Pitch ladder: a rung every 5 degrees, measured from the horizon,
@@ -409,20 +486,35 @@ static void draw_hud_symbols(cairo_t *cr, const struct layout *l,
 	cairo_close_path(cr);
 	cairo_stroke(cr);
 
-	/* Speed on the left of the glass, altitude on the right. */
-	char value[16];
+	/* Speed on the left of the glass, altitude on the right. For a moment
+	 * after their keys are pressed, brightness takes the place of speed,
+	 * and volume of altitude. */
+	char speed[16], altitude[16];
+	snprintf(speed, sizeof(speed), "%d", f->speed);
+	snprintf(altitude, sizeof(altitude), "%d", f->altitude);
+	const struct status *status = &scene->pages.status;
+	if (level_showing(status)) {
+		bool left = strcmp(status->level_name, "BRIGHTNESS") == 0;
+		char *value = left ? speed : altitude;
+		if (status->level_muted) {
+			snprintf(value, sizeof(speed), "MUTE");
+		} else {
+			snprintf(value, sizeof(speed), "%d", status->level);
+		}
+		draw_level_tape(cr, scene, l, left ? l->hud_x + 54 :
+			l->hud_x + l->hud_w - 54, left ? -1 : 1, outline);
+	}
 	cairo_set_font_size(cr, FONT_SIZE(13));
-	snprintf(value, sizeof(value), "%d", f->speed);
 	cairo_rectangle(cr, l->hud_x + 14, l->aim_y - 11, 44, 22);
 	cairo_stroke(cr);
-	hud_text_centred(cr, value, l->hud_x + 36, l->aim_y, outline);
-	snprintf(value, sizeof(value), "%d", f->altitude);
+	hud_text_centred(cr, speed, l->hud_x + 36, l->aim_y, outline);
 	cairo_rectangle(cr, l->hud_x + l->hud_w - 64, l->aim_y - 11, 50, 22);
 	cairo_stroke(cr);
-	hud_text_centred(cr, value, l->hud_x + l->hud_w - 39, l->aim_y, outline);
+	hud_text_centred(cr, altitude, l->hud_x + l->hud_w - 39, l->aim_y, outline);
 }
 
-static void draw_hud(cairo_t *cr, const struct layout *l,
+static void draw_hud(cairo_t *cr, const struct scene *scene,
+		const struct layout *l,
 		const struct flight *f, double glass_x, double glass_y) {
 	/* Symbols only appear on the glass, so clip to it. */
 	cairo_save(cr);
@@ -440,11 +532,11 @@ static void draw_hud(cairo_t *cr, const struct layout *l,
 	cairo_save(cr);
 	cairo_set_source_rgba(cr, 0.0, 0.12, 0.06, 0.75);
 	cairo_set_line_width(cr, HUD_LINE + 1.2);
-	draw_hud_symbols(cr, l, f, true);
+	draw_hud_symbols(cr, scene, l, f, true);
 	cairo_restore(cr);
 	cairo_set_source_rgb(cr, HUD_GREEN);
 	cairo_set_line_width(cr, HUD_LINE);
-	draw_hud_symbols(cr, l, f, false);
+	draw_hud_symbols(cr, scene, l, f, false);
 	cairo_restore(cr);
 }
 
@@ -709,6 +801,26 @@ static void draw_data_display(struct scene *scene, cairo_t *cr,
 		snprintf(row, sizeof(row), "RWR %d ACTIVE", threats);
 	}
 	draw_text(cr, row, right, y + 18);
+
+	/* The network and the music; the COMMS page has more. */
+	const struct status *status = &scene->pages.status;
+	char text[sizeof(status->title) + sizeof(status->artist) + 8] = "";
+	double room = l->data_x + l->data_w - 14 - right;
+	if (status->airplane) {
+		snprintf(text, sizeof(text), "AIRPLANE MODE");
+	} else if (status->wifi_name[0] != '\0') {
+		snprintf(text, sizeof(text), "NET %s", status->wifi_name);
+	} else if (status->wired) {
+		snprintf(text, sizeof(text), "NET WIRED");
+	} else if (status->wifi != RADIO_NONE) {
+		snprintf(text, sizeof(text), "NO NETWORK");
+	}
+	draw_outside_text(cr, text, 12, right, y + 36, room);
+	if (status->music == MUSIC_PLAYING) {
+		status_music_line(status, text, sizeof(text));
+		cairo_set_source_rgb(cr, HUD_GREEN);
+		draw_outside_text(cr, text, 12, right, y + 52, room);
+	}
 }
 
 /* The line in the window under the HUD: how hard the machine is working. */
@@ -963,7 +1075,7 @@ static void draw_dial_face(cairo_t *cr, const struct dial *dial,
 	cairo_new_sub_path(cr);
 	cairo_arc(cr, x, y, r - 4, (dial_bearing(amber_from) - 90) * DEGREES,
 		(dial_bearing(amber_to) - 90) * DEGREES);
-	cairo_set_source_rgb(cr, CAUTION_AMBER);
+	cairo_set_source_rgb(cr, HUD_AMBER);
 	cairo_stroke(cr);
 	cairo_new_sub_path(cr);
 	cairo_arc(cr, x, y, r - 4, (dial_bearing(red_from) - 90) * DEGREES,
@@ -1013,7 +1125,7 @@ static void draw_dial_needles(struct scene *scene, cairo_t *cr,
 		}
 		if (bingo && dials[i].low_is_bad) {
 			cairo_set_font_size(cr, FONT_SIZE(9 * (0.4 + 0.6 * r / DIAL_RADIUS)));
-			cairo_set_source_rgb(cr, CAUTION_AMBER);
+			cairo_set_source_rgb(cr, HUD_AMBER);
 			text_centred(cr, "BINGO", x, y - r * 0.38);
 		}
 		polar(x, y, dial_bearing(startup_dial(age,
@@ -1306,7 +1418,7 @@ static void draw_caution_light(cairo_t *cr, const char *name,
 	cairo_fill(cr);
 	rounded_rect(cr, x + 1.2, y + 1.2, w - 2.4, h - 2.4, 1);
 	if (lit) {
-		cairo_set_source_rgb(cr, CAUTION_AMBER);
+		cairo_set_source_rgb(cr, HUD_AMBER);
 	} else {
 		cairo_set_source_rgb(cr, 0.10, 0.075, 0.03);
 	}
@@ -1314,7 +1426,7 @@ static void draw_caution_light(cairo_t *cr, const char *name,
 	if (lit) {
 		/* A faint glow spilling onto the plate round it. */
 		rounded_rect(cr, x - 1, y - 1, w + 2, h + 2, 2.5);
-		cairo_set_source_rgba(cr, CAUTION_AMBER, 0.25);
+		cairo_set_source_rgba(cr, HUD_AMBER, 0.25);
 		cairo_set_line_width(cr, 2.5);
 		cairo_stroke(cr);
 		cairo_set_source_rgb(cr, 0.16, 0.08, 0.0);
@@ -1591,11 +1703,11 @@ static void draw_eject_armed(const struct scene *scene, cairo_t *cr,
 	double x, y, w, h;
 	ejection_handle_rect(l, &x, &y, &w, &h);
 	rounded_rect(cr, x - 3, y - 3, w + 6, h + 6, 9);
-	cairo_set_source_rgba(cr, CAUTION_AMBER, 0.9);
+	cairo_set_source_rgba(cr, HUD_AMBER, 0.9);
 	cairo_set_line_width(cr, 2.5);
 	cairo_stroke(cr);
 	cairo_set_font_size(cr, FONT_SIZE(9));
-	cairo_set_source_rgb(cr, CAUTION_AMBER);
+	cairo_set_source_rgb(cr, HUD_AMBER);
 	text_centred(cr, "EJECT ARMED", x + w / 2, y - 9);
 }
 
@@ -2637,6 +2749,63 @@ static struct overlay *overlay_of(cairo_surface_t *surface) {
 		cairo_image_surface_get_height(surface));
 }
 
+/* Another picture with the same pixels. */
+static cairo_surface_t *copy_of(cairo_surface_t *surface) {
+	cairo_surface_t *copy = cairo_image_surface_create(
+		cairo_image_surface_get_format(surface),
+		cairo_image_surface_get_width(surface),
+		cairo_image_surface_get_height(surface));
+	const struct tint same = { 1, 1, 1 };
+	surface_tint(copy, surface, same, same, 0, 0);
+	return copy;
+}
+
+/* ---- night ----
+ *
+ * At night the cockpit is dark, apart from a dim green light on the panel.
+ * (Real ones are green or blue-green too: those colours spoil your night
+ * vision the least.) The cached pictures are made from the daytime ones by
+ * multiplying, which is far quicker than drawing them again.
+ */
+#define DUSK_SECONDS 40.0  /* how long night takes to fall */
+#define DUSK_STEPS 48      /* and in how many steps */
+
+/* From no change by day to `full` at night. */
+static struct tint tint_for(double night, struct tint full) {
+	return (struct tint){ 1 + (full.r - 1) * night, 1 + (full.g - 1) * night,
+		1 + (full.b - 1) * night };
+}
+
+static void update_night(struct scene *scene, const struct layout *l,
+		double passed) {
+	double target = scene->pages.status.night ? 1 : 0;
+	if (!scene->started) {
+		scene->night = target; /* starting in the dark: no dusk first */
+	} else if (scene->night < target) {
+		scene->night = fmin(target, scene->night + passed / DUSK_SECONDS);
+	} else if (scene->night > target) {
+		scene->night = fmax(target, scene->night - passed / DUSK_SECONDS);
+	}
+
+	/* The whole picture is millions of pixels, so not at every frame. */
+	double step = round(scene->night * DUSK_STEPS) / DUSK_STEPS;
+	if (step == scene->tinted) {
+		return;
+	}
+	scene->tinted = step;
+	struct tint moonlight = tint_for(step, (struct tint){ 0.20, 0.24, 0.34 });
+	struct tint floodlight = tint_for(step, (struct tint){ 0.30, 0.50, 0.36 });
+	struct tint dark = tint_for(step, (struct tint){ 0.10, 0.12, 0.17 });
+	int split = (int)((l->panel_top - 20) * scene->scale) + scene->margin;
+	surface_tint(scene->cockpit, scene->cockpit_day, moonlight, floodlight,
+		split, (int)(40 * scene->scale));
+	/* The glass over the screens has less to reflect. */
+	surface_tint(scene->glass, scene->glass_day, moonlight, moonlight, 0, 0);
+	/* The patch of sun becomes a patch of moon, so faint it is hardly there. */
+	surface_tint(scene->sunlight, scene->sunlight_day, dark, dark, 0, 0);
+	surface_tint(scene->behind, scene->behind_day, moonlight, moonlight, 0, 0);
+}
+
 /* A stopwatch reading, in seconds. */
 static double stopwatch(void) {
 	struct timespec ts;
@@ -2674,11 +2843,15 @@ void scene_init(struct scene *scene, int width, int height) {
 	draw_daylight(cr, &l);
 	cairo_destroy(cr);
 	fill_margin(scene->cockpit, scene->margin);
+	scene->cockpit_day = scene->cockpit;
+	scene->cockpit = copy_of(scene->cockpit_day);
 	scene->cockpit_overlay = overlay_of(scene->cockpit);
 
 	scene->glass = cached_create(scene, CAIRO_FORMAT_ARGB32, &cr);
 	draw_glass(cr, &l);
 	cairo_destroy(cr);
+	scene->glass_day = scene->glass;
+	scene->glass = copy_of(scene->glass_day);
 	scene->glass_overlay = overlay_of(scene->glass);
 
 	/* Two small pictures that move on their own. */
@@ -2689,6 +2862,8 @@ void scene_init(struct scene *scene, int width, int height) {
 	cairo_scale(cr, scene->scale, scene->scale);
 	draw_sunlight(cr, sun_height);
 	cairo_destroy(cr);
+	scene->sunlight_day = scene->sunlight;
+	scene->sunlight = copy_of(scene->sunlight_day);
 	scene->sunlight_overlay = overlay_of(scene->sunlight);
 
 	scene->behind = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
@@ -2699,6 +2874,10 @@ void scene_init(struct scene *scene, int width, int height) {
 	cr = cairo_create(scene->behind);
 	draw_behind(cr);
 	cairo_destroy(cr);
+	scene->behind_day = scene->behind;
+	scene->behind = copy_of(scene->behind_day);
+	cairo_surface_set_device_scale(scene->behind, scene->scale, scene->scale);
+	scene->tinted = 0; /* they are all as by day */
 }
 
 void scene_finish(struct scene *scene) {
@@ -2720,6 +2899,12 @@ void scene_finish(struct scene *scene) {
 		cairo_surface_destroy(scene->sunlight);
 		scene->sunlight = NULL;
 	}
+	cairo_surface_destroy(scene->cockpit_day); /* NULL is fine here */
+	cairo_surface_destroy(scene->glass_day);
+	cairo_surface_destroy(scene->sunlight_day);
+	cairo_surface_destroy(scene->behind_day);
+	scene->cockpit_day = scene->glass_day = NULL;
+	scene->sunlight_day = scene->behind_day = NULL;
 	if (scene->behind != NULL) {
 		cairo_surface_destroy(scene->behind);
 		scene->behind = NULL;
@@ -2731,6 +2916,22 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	struct flight f = flight_at(t);
 	processes_update(&scene->processes, t);
 	battery_update(&scene->battery, t);
+	struct status *status = &scene->pages.status;
+	status_update(status, t);
+	double passed = scene->started ? t - scene->now : 0; /* since last frame */
+	update_night(scene, &l, passed);
+
+	/* The tape starts at the right number, then slides: each second it
+	 * would cover the distance left many times over, so it slows down as
+	 * it arrives. */
+	if (level_showing(status)) {
+		if (t - scene->level_shown_at > LEVEL_SECONDS) {
+			scene->level_shown = status->level;
+		}
+		scene->level_shown += (status->level - scene->level_shown) *
+			fmin(1, passed * 14);
+		scene->level_shown_at = t;
+	}
 	if (!scene->started) {
 		/* Not when the program started: preparing the pictures takes a
 		 * while, longer on a slow machine. */
@@ -2778,6 +2979,7 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 		.drift = (f.heading - 360) * 6,
 		.time = t,
 		.scale = scene->scale,
+		.night = scene->night,
 	};
 	cairo_surface_flush(frame);
 	double started = stopwatch();
@@ -2787,6 +2989,7 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	/* 2. The aircraft, also straight into the pixels. */
 	draw_formation(scene, &l, &f, t, pixels, stride_pixels, view.rows);
 	cairo_surface_mark_dirty(frame);
+	draw_wing_lights(scene, cr);
 	double models_done = stopwatch();
 
 	/* From here on, draw in design units. */
@@ -2798,7 +3001,7 @@ void scene_draw(struct scene *scene, cairo_t *cr, double t) {
 	/* 3. HUD symbols. They are focused at infinity, so head movement
 	 * shifts the glass they are seen on but not the symbols. */
 	if (startup_lit(age, STARTUP_HUD)) {
-		draw_hud(cr, &l, &f, scene->head_x / scene->scale,
+		draw_hud(cr, scene, &l, &f, scene->head_x / scene->scale,
 			scene->head_y / scene->scale);
 	}
 

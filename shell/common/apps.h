@@ -15,9 +15,16 @@
 #ifndef PERKINSOS_APPS_H
 #define PERKINSOS_APPS_H
 
+#include <stdbool.h>
+
 struct app {
 	char name[41];      /* shown to the user; capitals, HUD style */
 	char command[512];  /* run with /bin/sh -c */
+	/* For knowing this app's windows: the name of its .desktop file, without
+	 * the ending, and its StartupWMClass ("my windows say they are ..."),
+	 * which is empty for most. See app_owns_window(). */
+	char id[64];
+	char window_class[64];
 };
 
 struct app_list {
@@ -31,6 +38,9 @@ void apps_load_pinned(struct app_list *list);
 void apps_load_installed(struct app_list *list);
 void apps_load_all(struct app_list *list);
 void apps_free(struct app_list *list);
+
+/* Does a window with this app id belong to this app? */
+bool app_owns_window(const struct app *app, const char *window_app_id);
 
 /* Shuts the machine down: the launcher's SHUT DOWN and the cockpit's
  * ejection handle. systemd's command first (a normal distro, where a
