@@ -10,9 +10,10 @@
 # notifications (with our style: mako.service.d/perkinsos.conf), and the
 # polkit agent asks for your password when an app needs root, the idle
 # service locks the screen, the status service watches the network and the
-# music, and the timer fetches the weather.
+# music, the timer fetches the weather, and add-apps gives newly installed
+# commands a place among the apps.
 [Unit]
 Description=PerkinsOS desktop session
 BindsTo=graphical-session.target
-Wants=graphical-session-pre.target mako.service perkinsos-polkit-agent.service perkinsos-idle.service perkinsos-status.service perkinsos-weather.timer
+Wants=graphical-session-pre.target mako.service perkinsos-polkit-agent.service perkinsos-idle.service perkinsos-status.service perkinsos-weather.timer perkinsos-add-apps.service perkinsos-add-apps.path
 After=graphical-session-pre.target

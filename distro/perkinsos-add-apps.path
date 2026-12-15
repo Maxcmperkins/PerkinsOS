@@ -1,0 +1,7 @@
+# Watches the folder that installers put commands in.
+[Unit]
+Description=Watch for newly installed commands
+PartOf=graphical-session.target
+
+[Path]
+PathChanged=%h/.local/bin

@@ -101,7 +101,7 @@ install:
 	done
 	install -D -m 0755 $(OVERLAY)/usr/bin/perkinsos-session $(DESTDIR)$(PREFIX)/bin/perkinsos-session
 	for name in start report lock volume brightness weather status switch \
-			preload migrate update reload; do \
+			preload migrate update reload add-apps; do \
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$name > $(BUILD)/script || exit 1; \
 		install -D -m 0755 $(BUILD)/script $(DESTDIR)$(PREFIX)/bin/perkinsos-$$name || exit 1; \
 	done
@@ -130,7 +130,8 @@ install:
 	mkdir -p $(DESTDIR)$(PREFIX)/lib/systemd/user/mako.service.d
 	sed 's|@PREFIX@|$(PREFIX)|' mako-perkinsos.conf \
 		> $(DESTDIR)$(PREFIX)/lib/systemd/user/mako.service.d/perkinsos.conf
-	for unit in idle.service status.service weather.service weather.timer; do \
+	for unit in idle.service status.service weather.service weather.timer \
+			add-apps.service add-apps.path; do \
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$unit \
 			> $(DESTDIR)$(PREFIX)/lib/systemd/user/perkinsos-$$unit || exit 1; \
 	done

@@ -25,6 +25,7 @@ def load(path):
 screenshot = load("ci/screenshot.py")
 weather = load("distro/perkinsos-weather")
 status = load("distro/perkinsos-status")
+add_apps = load("distro/perkinsos-add-apps")
 cursors = load("distro/theme/make-cursors.py")
 
 
@@ -111,6 +112,63 @@ class Status(unittest.TestCase):
             with open(os.path.join(root, "rfkill1", "soft"), "w") as f:
                 f.write("1\n")
             self.assertTrue(status.airplane(root))
+
+
+class AddApps(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.bin, self.own, self.system = (
+            os.path.join(work.name, n) for n in ("bin", "own", "system"))
+        self.offered = os.path.join(work.name, "state", "offered")
+        os.mkdir(self.bin)
+        os.mkdir(self.system)
+
+    def install(self, name, mode=0o755):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, mode)
+
+    def update(self):
+        return add_apps.update(self.bin, self.own, [self.system], self.offered)
+
+    def test_added_once_and_removed_with_the_command(self):
+        self.install("claude")
+        self.assertEqual(self.update(), (["claude"], []))
+        self.assertEqual(self.update(), ([], []))
+        with open(os.path.join(self.own, "claude.desktop")) as f:
+            self.assertIn("Name=Claude\n", f.read())
+        os.remove(os.path.join(self.bin, "claude"))
+        self.assertEqual(self.update(), ([], ["claude"]))
+        self.assertEqual(os.listdir(self.own), [])
+        self.install("claude")
+        self.assertEqual(self.update(), (["claude"], []))
+
+    def test_a_deleted_entry_stays_away(self):
+        self.install("claude")
+        self.update()
+        os.remove(os.path.join(self.own, "claude.desktop"))
+        self.assertEqual(self.update(), ([], []))
+
+    def test_leaves_other_entries_alone(self):
+        os.mkdir(self.own)
+        for folder, name, command in ((self.own, "mine", "/x/bin/tool %U"),
+                                      (self.system, "editor", "editor")):
+            with open(os.path.join(folder, name + ".desktop"), "w") as f:
+                f.write(f"[Desktop Entry]\nExec={command}\n")
+        self.install("tool")
+        self.install("editor")
+        self.assertEqual(self.update(), ([], []))
+        self.assertEqual(os.listdir(self.own), ["mine.desktop"])
+
+    def test_only_plain_names_that_can_run(self):
+        self.install("notes.txt", 0o644)
+        self.install("a;reboot")
+        self.install("two words")
+        self.install("-flag")
+        os.symlink("/nowhere", os.path.join(self.bin, "broken"))
+        self.assertEqual(self.update(), ([], []))
 
 
 class Cursors(unittest.TestCase):

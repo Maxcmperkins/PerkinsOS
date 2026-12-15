@@ -40,6 +40,7 @@ Draft by Claude; Max edits. Written 11 December 2026, from the code as it is tod
 - **Wallpaper (the cockpit):** sky, sea and cloud; a Typhoon and an F-35 in formation, drawn by a software 3D renderer with lighting and wing-tip vapour; a HUD; a radar and radar warning receiver that show running programs; a centre display with pages for apps, the system, and COMMS (Wi-Fi, Bluetooth and airplane switches, the music that is playing); volume and brightness tapes on the HUD; day and night; a power-up sequence at start; a frame rate that adapts to CPU load.
 - **Dock:** launcher button, app buttons (pinned in `~/.config/perkinsos/pinned`, then whatever else is open), clock. A lamp shows which apps are open, in use or minimised; a click brings a window back.
 - **Launcher:** type to filter, Enter to start, ↑/↓ to choose, Esc to close. Finds every installed `.desktop` app.
+- **New apps add themselves:** anything installed with apt, as a snap or from a `.deb` brings its own `.desktop` file. Commands that install into `~/.local/bin`, such as Claude Code, get one from `perkinsos-add-apps`, within a few seconds. Not covered: AppImages, and commands installed elsewhere.
 - **System Info:** kernel, uptime, memory, load.
 - **Common code:** one theme (`theme.h`), finding installed apps, Wayland client helpers.
 

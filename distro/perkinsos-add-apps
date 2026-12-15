@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Give commands you install an entry in the launcher and the cockpit.
+
+Apps with a window come with a .desktop file, which is how the launcher and
+the cockpit's APPS page find them. Commands such as Claude Code have none.
+Their installers put them in ~/.local/bin, so this makes a .desktop file for
+each one there. perkinsos-add-apps.path runs it whenever that folder changes.
+
+Each command is offered once: delete its .desktop file and it stays away.
+When the command is removed, so is the entry made for it.
+
+  perkinsos-add-apps              add and remove entries
+  perkinsos-add-apps --run NAME   run one of the commands (its entry does this)
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+MARK = "X-PerkinsOS-Command=true"
+# Plain names only: the name becomes part of a command and a file name.
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,40}")
+
+
+def desktop_file(name):
+    """foot --app-id: a name of its own, so that the dock can tell this
+    window from a plain terminal and light the right button."""
+    return ("[Desktop Entry]\nType=Application\n"
+            f"Name={name[0].upper() + name[1:]}\n"
+            f"Exec=foot --app-id={name} --title={name} "
+            f"perkinsos-add-apps --run {name}\n"
+            f"{MARK}\n")
+
+
+def commands(folder):
+    """The commands in a folder: files that can be run, and links to them."""
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return set()
+    return {n for n in names if NAME.fullmatch(n)
+            and os.path.isfile(os.path.join(folder, n))
+            and os.access(os.path.join(folder, n), os.X_OK)}
+
+
+def programs_with_entries(app_folders):
+    """Names that need no entry from us: each .desktop file's own name, and
+    the program that it starts."""
+    found = set()
+    for folder in app_folders:
+        try:
+            files = [f for f in os.listdir(folder) if f.endswith(".desktop")]
+        except OSError:
+            continue
+        for file in files:
+            found.add(file[:-len(".desktop")])
+            try:
+                with open(os.path.join(folder, file), errors="replace") as f:
+                    for line in f:
+                        if line.startswith("Exec="):
+                            first = line[5:].split()[:1]
+                            found.update(os.path.basename(x.strip('"'))
+                                         for x in first)
+            except OSError:
+                continue
+    return found
+
+
+def update(bin_folder, own_apps, system_apps, offered_file):
+    """Bring the entries in own_apps up to date. Returns (added, removed)."""
+    os.makedirs(own_apps, exist_ok=True)
+    os.makedirs(os.path.dirname(offered_file), exist_ok=True)
+    try:
+        with open(offered_file) as f:
+            offered = set(f.read().split())
+    except FileNotFoundError:
+        offered = set()
+    present = commands(bin_folder)
+
+    removed = []
+    for file in sorted(os.listdir(own_apps)):
+        path = os.path.join(own_apps, file)
+        name = file[:-len(".desktop")]
+        if not file.endswith(".desktop") or name in present:
+            continue
+        try:
+            with open(path, errors="replace") as f:
+                ours = MARK in f.read().splitlines()
+        except OSError:
+            continue
+        if ours:
+            os.remove(path)
+            offered.discard(name)  # installed again later: offer it again
+            removed.append(name)
+
+    added = []
+    have = programs_with_entries([own_apps, *system_apps])
+    for name in sorted(present - offered - have):
+        # Written beside it, then renamed: nobody reads half a file.
+        path = os.path.join(own_apps, name + ".desktop")
+        with open(path + ".new", "w") as f:
+            f.write(desktop_file(name))
+        os.replace(path + ".new", path)
+        added.append(name)
+    offered.update(added)
+    with open(offered_file + ".new", "w") as f:
+        f.write("".join(n + "\n" for n in sorted(offered)))
+    os.replace(offered_file + ".new", offered_file)
+    return added, removed
+
+
+def run(bin_folder, name):
+    """Run a command. One that ends at once has printed its help or an
+    error: keep the window open so that it can be read."""
+    if not NAME.fullmatch(name):
+        sys.exit(f"not a command's name: {name}")
+    started = time.monotonic()
+    try:
+        status = subprocess.call([os.path.join(bin_folder, name)],
+                                 cwd=os.path.expanduser("~"))
+    except OSError as error:
+        print(error)
+        status = 1
+    if status != 0 or time.monotonic() - started < 5:
+        try:
+            input(f"\n{name} has finished. Press Enter to close. ")
+        except (EOFError, KeyboardInterrupt):
+            pass
+
+
+def main():
+    home = os.path.expanduser("~")
+    bin_folder = os.path.join(home, ".local/bin")
+    if len(sys.argv) == 3 and sys.argv[1] == "--run":
+        return run(bin_folder, sys.argv[2])
+    if len(sys.argv) != 1:
+        sys.exit(__doc__)
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local/state")
+    dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    added, removed = update(
+        bin_folder, os.path.join(data, "applications"),
+        [os.path.join(d, "applications")
+         for d in dirs.split(":") + ["/var/lib/snapd/desktop"] if d],
+        os.path.join(state, "perkinsos/offered-commands"))
+    for name in added:
+        print(f"added {name}")
+    for name in removed:
+        print(f"removed {name}")
+    if added:
+        # It is only news; without a notification service, carry on.
+        try:
+            subprocess.run(["notify-send", "-a", "PerkinsOS", "New app",
+                            ", ".join(added) + ": on the APPS page"],
+                           check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+if __name__ == "__main__":
+    main()

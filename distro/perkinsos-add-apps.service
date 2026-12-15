@@ -1,0 +1,10 @@
+# Gives commands in ~/.local/bin an entry in the launcher and the cockpit.
+# Runs at login, and when perkinsos-add-apps.path sees the folder change.
+[Unit]
+Description=Add installed commands to the PerkinsOS apps
+
+[Service]
+Type=oneshot
+# An installer may still be busy: let it finish first.
+ExecStartPre=sleep 2
+ExecStart=@PREFIX@/bin/perkinsos-add-apps

@@ -46,9 +46,11 @@ No need to write the stick again. In a terminal on the stick, with the network u
 A stick written before 15 Dec 2026 does not have the command yet. Once:
 
 ```sh
-git clone https://github.com/Maxcmperkins/PerkinsOS.git
-PerkinsOS/distro/perkinsos-update
+git clone https://github.com/Maxcmperkins/PerkinsOS.git new
+new/distro/perkinsos-update
 ```
+
+("new", because the stick already has an older copy in `~/PerkinsOS`.) If it says it could not get the lock `/var/lib/dpkg/lock-frontend`, Ubuntu is installing its own updates: wait ten minutes and run it again.
 
 ## When it goes wrong
 
