@@ -1,0 +1,65 @@
+#!/bin/sh
+# The cockpit's switches, and the keyboard's music keys.
+#   perkinsos-switch wifi|bluetooth|airplane      the other way from now
+#   perkinsos-switch play|next|previous           the music that is playing
+# perkinsos-status notices what changed and tells the cockpit.
+set -eu
+folder=$XDG_RUNTIME_DIR/perkinsos
+mkdir -p "$folder"
+
+# now NAME: its value in the status file.
+now() { sed -n "s/^$1=//p" "$folder/status" 2> /dev/null; }
+
+# Call a method of the music player on show. The interface, MPRIS, is the
+# same for every player.
+music() {
+	player=$(now player)
+	[ -n "$player" ] || exit 0
+	busctl --user call "$player" /org/mpris/MediaPlayer2 \
+		org.mpris.MediaPlayer2.Player "$1"
+}
+
+case "${1:-}" in
+wifi)
+	if [ "$(nmcli radio wifi)" = enabled ]; then
+		nmcli radio wifi off
+	else
+		rfkill unblock wifi
+		nmcli radio wifi on
+	fi
+	;;
+bluetooth)
+	# rfkill, not bluetoothctl: it cuts the power, and is remembered
+	# over a restart.
+	if [ "$(now bluetooth)" = on ]; then
+		rfkill block bluetooth
+	else
+		rfkill unblock bluetooth
+		# It usually comes on by itself then. If not, ask, once the
+		# Bluetooth service has noticed.
+		sleep 1
+		bluetoothctl power on > /dev/null || true
+	fi
+	;;
+airplane)
+	# Every radio off, remembering which were on, or those back on.
+	if [ "$(now airplane)" = yes ]; then
+		on=$(cat "$folder/radios" 2> /dev/null || true)
+		rm -f "$folder/radios"
+		# Not quoted: each word is one radio type.
+		# shellcheck disable=SC2086
+		rfkill unblock ${on:-all}
+	else
+		rfkill -rno TYPE,SOFT | awk '$2 == "unblocked" { print $1 }' |
+			sort -u > "$folder/radios"
+		rfkill block all
+	fi
+	;;
+play) music PlayPause ;;
+next) music Next ;;
+previous) music Previous ;;
+*)
+	echo "usage: perkinsos-switch wifi|bluetooth|airplane|play|next|previous" >&2
+	exit 2
+	;;
+esac

@@ -37,7 +37,7 @@ cd "$(dirname "$0")/.."
 export VM=output/usb/build SSH_PORT=2223 SEED_PORT=8766 DISK_SIZE=24G \
 	VM_HOSTNAME=perkinsos UEFI=1
 IMG=output/usb/perkinsos-usb.img
-HARDWARE="linux-generic linux-firmware network-manager wpasupplicant pciutils rfkill"
+HARDWARE="linux-generic linux-firmware network-manager wpasupplicant pciutils rfkill bluez"
 PASSWORD=perkinsos               # the same as the test VM's (distro/vm.sh)
 # The laptop's place and keyboard, as its Windows has them (GMT Standard
 # Time, en-GB). Set either before building to change it.

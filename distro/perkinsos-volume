@@ -18,9 +18,18 @@ percent=$(echo "$state" | awk '{ printf "%d", $2 * 100 + 0.5 }')
 name=VOLUME
 [ "$1" != mic-mute ] || name=MICROPHONE
 case "$state" in
-*MUTED*) text="$name MUTED" ;;
-*) text="$name $percent%" ;;
+*MUTED*) text="$name MUTED"; muted=yes ;;
+*) text="$name $percent%"; muted=no ;;
 esac
+
+# Tell the cockpit, which shows a tape on the HUD for a moment after this
+# file changes. A new file swapped in, so that it never reads half of one.
+folder=${XDG_RUNTIME_DIR:-/tmp}/perkinsos
+mkdir -p "$folder"
+printf 'name=%s\npercent=%s\nmuted=%s\n' "$name" "$percent" "$muted" > "$folder/level.new"
+mv "$folder/level.new" "$folder/level"
+
+# And a message, for when a window is in front of the HUD.
 # The first hint makes each message replace the one before instead of
 # piling up; the second draws the bar.
 command -v notify-send > /dev/null || exit 0

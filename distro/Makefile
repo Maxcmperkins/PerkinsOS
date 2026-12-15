@@ -38,8 +38,8 @@ WAYLAND_SCANNER := $(shell $(PKG_CONFIG) --variable=wayland_scanner wayland-scan
 WAYLAND_PROTOCOLS := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
 # layer-shell is not in wayland-protocols. Buildroot takes its XML from the
 # wlroots source. Distros' wlroots packages leave it out (and Ubuntu has no
-# wlr-protocols package), so distro/protocol/ holds a copy of that one file
-# from wlroots 0.19.2, the version Buildroot pins.
+# wlr-protocols package), so distro/protocol/ holds copies of the two
+# files we use from wlroots 0.19.2, the version Buildroot pins.
 WLR_PROTOCOLS ?= $(CURDIR)/protocol
 
 # Same rule as buildroot/package/perkinsos-shell: every folder shell/NAME/
@@ -53,7 +53,8 @@ SHELL_CFLAGS := -O2 -g -Wall -Werror -I$(BUILD)/protocol -I$(TOP)/shell/common \
 	$(shell $(PKG_CONFIG) --cflags $(SHELL_PKGS))
 SHELL_LIBS := $(shell $(PKG_CONFIG) --libs $(SHELL_PKGS)) -lm
 SHELL_PROTOCOLS := $(WAYLAND_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml \
-	$(WLR_PROTOCOLS)/wlr-layer-shell-unstable-v1.xml
+	$(WLR_PROTOCOLS)/wlr-layer-shell-unstable-v1.xml \
+	$(WLR_PROTOCOLS)/wlr-foreign-toplevel-management-unstable-v1.xml
 
 .PHONY: all compositor shell theme install install-login install-splash \
 	deb version clean
@@ -99,7 +100,7 @@ install:
 		install -D -m 0755 $(BUILD)/perkinsos-$$name $(DESTDIR)$(PREFIX)/bin/perkinsos-$$name || exit 1; \
 	done
 	install -D -m 0755 $(OVERLAY)/usr/bin/perkinsos-session $(DESTDIR)$(PREFIX)/bin/perkinsos-session
-	for name in start report lock volume brightness weather \
+	for name in start report lock volume brightness weather status switch \
 			preload migrate update reload; do \
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$name > $(BUILD)/script || exit 1; \
 		install -D -m 0755 $(BUILD)/script $(DESTDIR)$(PREFIX)/bin/perkinsos-$$name || exit 1; \
@@ -129,7 +130,7 @@ install:
 	mkdir -p $(DESTDIR)$(PREFIX)/lib/systemd/user/mako.service.d
 	sed 's|@PREFIX@|$(PREFIX)|' mako-perkinsos.conf \
 		> $(DESTDIR)$(PREFIX)/lib/systemd/user/mako.service.d/perkinsos.conf
-	for unit in idle.service weather.service weather.timer; do \
+	for unit in idle.service status.service weather.service weather.timer; do \
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$unit \
 			> $(DESTDIR)$(PREFIX)/lib/systemd/user/perkinsos-$$unit || exit 1; \
 	done

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Keep an eye on the radios and the music, for the cockpit to show.
+
+Run by perkinsos-status.service for as long as you are logged in. It writes
+$XDG_RUNTIME_DIR/perkinsos/status, one name=value per line, whenever
+something in it changes:
+
+    wifi, bluetooth   on, off, or none (no such device)
+    wifi_name         the network, empty if not connected
+    wifi_signal       0..100
+    wired             yes if a cable is the way out to the network
+    bluetooth_name    a connected device, empty if there is none
+    airplane          yes if every radio is blocked
+    playing           yes, no (paused), or none (nothing is open)
+    title, artist     of the music
+    player            its D-Bus name, for perkinsos-switch
+
+The cockpit never asks these services anything itself: a slow answer would
+freeze the picture. It only reads the file, which is always ready.
+
+Everything here is learned over D-Bus, where programs publish what they are
+doing and announce changes: NetworkManager and BlueZ (Bluetooth) on the
+system bus, and music players on the session bus, through a standard
+interface called MPRIS. So this sleeps until something happens. The airplane
+switch is the kernel's "rfkill", read from /sys.
+"""
+import glob
+import os
+import sys
+import unicodedata
+
+NM = "org.freedesktop.NetworkManager"
+BLUEZ = "org.bluez"
+MPRIS = "org.mpris.MediaPlayer2"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+WIFI_DEVICE = 2  # NetworkManager's number for a Wi-Fi device
+
+
+def clean(text, most=60):
+    """One short line of printable text. Names come from outside (anyone can
+    call a network anything), and a line break would fake another line."""
+    text = "".join(" " if unicodedata.category(c)[0] in "CZ" else c
+                   for c in str(text))
+    return " ".join(text.split())[:most]
+
+
+def to_lines(state):
+    return "".join("%s=%s\n" % item for item in state.items())
+
+
+def choose_player(players, last):
+    """Which of {name: status} to show: one that is playing, else the one
+    shown before, else one that is paused."""
+    playing = sorted(n for n, s in players.items() if s == "Playing")
+    if playing:
+        return last if last in playing else playing[0]
+    if last in players:
+        return last
+    paused = sorted(n for n, s in players.items() if s == "Paused")
+    return paused[0] if paused else ""
+
+
+def airplane(root="/sys/class/rfkill"):
+    """Are there radios, and is every one of them switched off?"""
+    blocked = []
+    for path in glob.glob(os.path.join(root, "*", "soft")):
+        try:
+            with open(path) as f:
+                blocked.append(f.read().strip() == "1")
+        except OSError:
+            pass  # unplugged just now
+    return bool(blocked) and all(blocked)
+
+
+class Watcher:
+    def __init__(self, gio, glib, path):
+        self.gio, self.glib, self.path = gio, glib, path
+        self.system = gio.bus_get_sync(gio.BusType.SYSTEM)
+        self.session = gio.bus_get_sync(gio.BusType.SESSION)
+        self.player = self.access_point = ""
+        self.pending = False
+        self.written = None
+        self.watch()
+        self.refresh()
+
+    # ---- asking ----
+
+    def call(self, bus, name, path, interface, method, args=None):
+        """The answer to one D-Bus call, or None. NO_AUTO_START: if the
+        service isn't running, that is the answer; don't start it."""
+        try:
+            return bus.call_sync(
+                name, path, interface, method, args, None,
+                self.gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()[0]
+        except self.glib.Error:
+            return None
+
+    def properties(self, bus, name, path, interface):
+        return self.call(bus, name, path, PROPERTIES, "GetAll",
+                         self.glib.Variant("(s)", (interface,))) or {}
+
+    def network(self):
+        manager = self.properties(self.system, NM,
+                                  "/org/freedesktop/NetworkManager", NM)
+        state = {"wifi": "none", "wifi_name": "", "wifi_signal": 0,
+                 "wired": "no"}
+        self.access_point = ""
+        if manager.get("PrimaryConnectionType") == "802-3-ethernet":
+            state["wired"] = "yes"
+        for path in manager.get("Devices", []):
+            device = self.properties(self.system, NM, path, NM + ".Device")
+            if device.get("DeviceType") != WIFI_DEVICE:
+                continue
+            state["wifi"] = "on" if manager.get("WirelessEnabled") else "off"
+            wireless = self.properties(self.system, NM, path,
+                                       NM + ".Device.Wireless")
+            point = wireless.get("ActiveAccessPoint", "/")
+            if point != "/" and not self.access_point:
+                found = self.properties(self.system, NM, point,
+                                        NM + ".AccessPoint")
+                self.access_point = point
+                state["wifi_name"] = clean(
+                    bytes(found.get("Ssid", [])).decode(errors="replace"))
+                state["wifi_signal"] = found.get("Strength", 0)
+        return state
+
+    def bluetooth(self):
+        state = {"bluetooth": "none", "bluetooth_name": ""}
+        objects = self.call(self.system, BLUEZ, "/",
+                            "org.freedesktop.DBus.ObjectManager",
+                            "GetManagedObjects") or {}
+        for interfaces in objects.values():
+            adapter = interfaces.get(BLUEZ + ".Adapter1")
+            device = interfaces.get(BLUEZ + ".Device1")
+            if adapter is not None and state["bluetooth"] != "on":
+                state["bluetooth"] = "on" if adapter.get("Powered") else "off"
+            if device is not None and device.get("Connected"):
+                state["bluetooth_name"] = clean(device.get("Alias", ""))
+        return state
+
+    def music(self):
+        names = self.call(self.session, "org.freedesktop.DBus",
+                          "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                          "ListNames") or []
+        players = {}
+        for name in names:
+            if name.startswith(MPRIS + "."):
+                found = self.properties(self.session, name,
+                                        "/org/mpris/MediaPlayer2",
+                                        MPRIS + ".Player")
+                # A player that is open but has nothing loaded is no news.
+                if found.get("PlaybackStatus") in ("Playing", "Paused"):
+                    players[name] = found
+        self.player = choose_player(
+            {n: p["PlaybackStatus"] for n, p in players.items()}, self.player)
+        if not self.player:
+            return {"playing": "none", "title": "", "artist": "", "player": ""}
+        chosen = players[self.player]
+        about = chosen.get("Metadata", {})
+        return {
+            "playing": "yes" if chosen["PlaybackStatus"] == "Playing" else "no",
+            "title": clean(about.get("xesam:title", "")),
+            "artist": clean(", ".join(about.get("xesam:artist") or [])),
+            "player": clean(self.player, 200),
+        }
+
+    # ---- listening ----
+
+    def watch(self):
+        """Have changed() called whenever any of them says it changed."""
+        everything = self.gio.DBusSignalFlags.NONE
+        for name in NM, BLUEZ:
+            self.system.signal_subscribe(name, None, None, None, None,
+                                         everything, self.changed)
+            # And when the service itself starts or stops.
+            self.system.signal_subscribe(
+                "org.freedesktop.DBus", "org.freedesktop.DBus",
+                "NameOwnerChanged", None, name, everything, self.changed)
+        self.session.signal_subscribe(
+            None, PROPERTIES, "PropertiesChanged", "/org/mpris/MediaPlayer2",
+            None, everything, self.changed)
+        self.session.signal_subscribe(
+            "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+            None, MPRIS, self.gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE,
+            self.changed)
+        try:
+            # The kernel writes a message here when a radio is switched.
+            radio = os.open("/dev/rfkill", os.O_RDONLY | os.O_NONBLOCK)
+            self.glib.unix_fd_add_full(0, radio, self.glib.IOCondition.IN,
+                                       self.radio_changed)
+        except OSError:
+            pass  # no radios at all
+
+    def radio_changed(self, radio, _condition):
+        try:
+            while os.read(radio, 64):
+                pass
+        except OSError:
+            pass  # read them all
+        self.changed()
+        return True  # keep listening
+
+    def changed(self, *signal):
+        """Something changed. Changes come in bursts, so look once, a little
+        later. A signal is (bus, sender, path, interface, ...)."""
+        if len(signal) > 2 and "/AccessPoint/" in signal[2] \
+                and signal[2] != self.access_point:
+            return  # a neighbour's network getting stronger or weaker
+        if not self.pending:
+            self.pending = True
+            self.glib.timeout_add(300, self.refresh)
+
+    def refresh(self):
+        self.pending = False
+        text = to_lines({**self.network(), **self.bluetooth(),
+                         "airplane": "yes" if airplane() else "no",
+                         **self.music()})
+        if text != self.written:
+            # Write a new file, then swap it in: no reader sees half of it.
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path + ".new", "w") as f:
+                f.write(text)
+            os.replace(self.path + ".new", self.path)
+            self.written = text
+        return False  # once, not every 300 ms
+
+
+def main():
+    # Here, not at the top, so that the tests can run without it.
+    from gi.repository import Gio, GLib
+    folder = os.environ.get("XDG_RUNTIME_DIR")
+    if not folder:
+        sys.exit("perkinsos-status: XDG_RUNTIME_DIR is not set")
+    _watcher = Watcher(Gio, GLib, os.path.join(folder, "perkinsos", "status"))
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

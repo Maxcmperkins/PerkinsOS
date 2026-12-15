@@ -1,0 +1,10 @@
+# Tells the cockpit about the network, Bluetooth and music.
+[Unit]
+Description=PerkinsOS status for the cockpit
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@PREFIX@/bin/perkinsos-status
+Restart=on-failure
+RestartSec=5

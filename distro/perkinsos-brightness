@@ -12,6 +12,15 @@ esac
 brightnessctl -q -c backlight -n1 set "$change"
 # -m prints one line of commas: device,class,now,percent,max.
 percent=$(brightnessctl -m -c backlight | head -1 | cut -d, -f4 | tr -d %)
+
+# Tell the cockpit, which shows a tape on the HUD for a moment after this
+# file changes. A new file swapped in, so that it never reads half of one.
+folder=${XDG_RUNTIME_DIR:-/tmp}/perkinsos
+mkdir -p "$folder"
+printf 'name=%s\npercent=%s\nmuted=%s\n' BRIGHTNESS "$percent" no > "$folder/level.new"
+mv "$folder/level.new" "$folder/level"
+
+# And a message, for when a window is in front of the HUD.
 command -v notify-send > /dev/null || exit 0
 notify-send -t 1500 -h string:x-canonical-private-synchronous:brightness \
 	-h "int:value:$percent" "BRIGHTNESS $percent%" || true

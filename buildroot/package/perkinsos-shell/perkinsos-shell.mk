@@ -23,9 +23,11 @@ PERKINSOS_SHELL_DEPENDENCIES = host-pkgconf host-wayland wayland \
 # tables behind them), which are compiled into every program.
 #   xdg-shell:        normal application windows (apps)
 #   wlr-layer-shell:  surfaces anchored to a screen edge (dock, launcher)
+#   wlr-foreign-toplevel-management:  the list of open windows (dock)
 PERKINSOS_SHELL_PROTOCOLS = \
 	$(STAGING_DIR)/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml \
-	$(WLROOTS_DIR)/protocol/wlr-layer-shell-unstable-v1.xml
+	$(WLROOTS_DIR)/protocol/wlr-layer-shell-unstable-v1.xml \
+	$(WLROOTS_DIR)/protocol/wlr-foreign-toplevel-management-unstable-v1.xml
 
 # Libraries every program is linked against:
 #   wayland-client  talk to the compositor
