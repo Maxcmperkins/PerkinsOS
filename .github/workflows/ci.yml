@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The build packages listed at the top of distro/Makefile. Nothing
+      # The packages in distro/build-packages. Nothing
       # else: the container starts with almost nothing installed, so a
       # package missing from that list fails here.
       # Acquire::Retries: Ubuntu's archive sometimes refuses connections
@@ -78,11 +78,13 @@ jobs:
           echo 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/80-retries
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libwlroots-0.19-dev libwayland-dev \
-            wayland-protocols libxkbcommon-dev libcairo2-dev python3
+            $(grep -v '^#' distro/build-packages)
 
       - name: Test the Python tools
         run: python3 ci/test_tools.py
+
+      - name: Test the migration runner
+        run: bash ci/test-migrate.sh
 
       - name: Build the compositor and shell
         run: make -C distro
@@ -117,7 +119,10 @@ jobs:
 
       - name: Check the distro scripts parse
         run: |
-          for f in distro/*.sh; do bash -n "$f"; done
+          for f in distro/*.sh distro/migrations/*.sh distro/perkinsos-preload \
+              distro/perkinsos-migrate distro/perkinsos-update distro/perkinsos-reload; do
+            bash -n "$f"
+          done
           for f in start report lock volume brightness; do
             sh -n "distro/perkinsos-$f"
           done

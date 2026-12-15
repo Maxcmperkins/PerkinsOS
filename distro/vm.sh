@@ -5,6 +5,8 @@
 #   distro/vm.sh create        make the VM's disk from Ubuntu's cloud image (once)
 #   distro/vm.sh start         boot it and wait until it answers
 #   distro/vm.sh install       copy this repo in, build it, install it
+#   distro/vm.sh reload        copy and build only the cockpit, dock and launcher,
+#                              and restart them in the running desktop (seconds)
 #   distro/vm.sh ssh [CMD]     a shell in the VM, or run CMD there
 #   distro/vm.sh shot OUT.png  screenshot of the VM's screen
 #   distro/vm.sh stop          shut it down
@@ -257,6 +259,18 @@ install() {
 	echo "Installed. Restart the desktop with: distro/vm.sh ssh sudo systemctl restart greetd"
 }
 
+# For working on shell/: no package, no new login, open apps stay open. The
+# next `install` puts the package's own copies back.
+reload() {
+	running || { echo "Not running. Run: distro/vm.sh start"; exit 1; }
+	rsync -a --delete -e "$SSH" \
+		--exclude output --exclude dl --exclude .buildroot --exclude .git \
+		--exclude distro/build ./ max@127.0.0.1:PerkinsOS/
+	vm_ssh 'cd PerkinsOS && make -s -C distro shell PREFIX=/usr &&
+		sudo install -m 0755 $(find distro/build -maxdepth 1 -type f -name "perkinsos-*") /usr/bin/ &&
+		perkinsos-reload'
+}
+
 # VMs set up before the package had PerkinsOS in /usr/local, put there by
 # `make install`, and foot's colours over the foot package's own file.
 # Remove both once, so the package's copy in /usr is the one that runs.
@@ -298,6 +312,7 @@ case "${1:-}" in
 create) create ;;
 start) start ;;
 install) install ;;
+reload) reload ;;
 ssh) shift; vm_ssh "$@" ;;
 shot) python3 ci/screenshot.py "$VM/monitor.sock" "$2" ;;
 stop)
@@ -312,5 +327,5 @@ destroy)
 	rm -rf "$VM"
 	echo "Deleted $VM."
 	;;
-*) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+*) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

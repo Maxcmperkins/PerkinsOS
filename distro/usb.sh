@@ -78,6 +78,9 @@ build() {
 	# dock. Run as max, while sudo still needs no password. Adds about
 	# 5 GB inside the 24 GB; the image stays 24 GB, so Rufus is no slower.
 	distro/vm.sh ssh "PerkinsOS/distro/apps.sh && PerkinsOS/distro/apps.sh pin" < /dev/null
+	# The same one-off changes a stick gets from perkinsos-update. Run here
+	# too, so a new image and an updated old one end up the same.
+	distro/vm.sh ssh perkinsos-migrate < /dev/null
 
 	# The rest runs as root in one go, because it takes away what this
 	# script uses to get in (ssh, and sudo without a password), and ends

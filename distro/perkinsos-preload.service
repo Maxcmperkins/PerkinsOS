@@ -1,0 +1,19 @@
+# See perkinsos-preload. Off until switched on (migration 0001).
+# After greetd, so it never delays the login screen. After the snaps are
+# mounted, which also means it stops (and saves) before they are unmounted.
+# The lowest priority, so that your own clicks come first. RemainAfterExit:
+# stay "active" once loaded, so that shutting down runs ExecStop.
+[Unit]
+Description=Read the apps you use into memory so they open quickly
+After=greetd.service snapd.mounts.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-@PREFIX@/bin/perkinsos-preload load
+ExecStop=@PREFIX@/bin/perkinsos-preload save
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

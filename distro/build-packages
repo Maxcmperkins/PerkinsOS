@@ -1,0 +1,10 @@
+# Ubuntu packages needed to build the desktop (make -C distro deb). Read by
+# distro/perkinsos-update and by CI.
+build-essential
+pkg-config
+libwlroots-0.19-dev
+libwayland-dev
+wayland-protocols
+libxkbcommon-dev
+libcairo2-dev
+python3

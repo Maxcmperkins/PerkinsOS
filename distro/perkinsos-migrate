@@ -1,0 +1,45 @@
+#!/bin/bash
+# Bring this machine up to date with changes a package cannot make: system
+# services to switch on or off, settings in your home folder.
+#
+#   perkinsos-migrate              run each migration that has not run here
+#   perkinsos-migrate --pending    only list them
+#   perkinsos-migrate --skip NAME  never run this one here
+#
+# A migration is a small script, distro/migrations/NNNN-what.sh. They run
+# in order, once each, as you (they use sudo themselves where they need
+# root). One that fails stops the rest, because later ones may build on it,
+# and is tried again next time: so each must be safe to run twice.
+# The idea is Omarchy's (omarchy-migrate).
+set -eu
+DIR=${PERKINSOS_MIGRATIONS:-@PREFIX@/share/perkinsos/migrations}
+DONE=${XDG_STATE_HOME:-$HOME/.local/state}/perkinsos/migrations
+[ "$(id -u)" != 0 ] || { echo "Run it as yourself, not with sudo."; exit 1; }
+mkdir -p "$DONE"
+
+case "${1:-}" in
+"" | --pending) ;;
+--skip)
+	[ -f "$DIR/${2:-}.sh" ] || { echo "No migration called '${2:-}'."; exit 1; }
+	touch "$DONE/$2"
+	exit 0
+	;;
+*) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
+
+for file in "$DIR"/[0-9]*.sh; do
+	[ -e "$file" ] || continue
+	name=$(basename "$file" .sh)
+	[ ! -e "$DONE/$name" ] || continue
+	if [ "${1:-}" = --pending ]; then
+		echo "$name"
+		continue
+	fi
+	echo "Migration $name"
+	if ! bash "$file"; then
+		echo "Migration $name failed. It will be tried again next time, or:"
+		echo "  perkinsos-migrate --skip $name"
+		exit 1
+	fi
+	touch "$DONE/$name"
+done

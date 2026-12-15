@@ -1,0 +1,33 @@
+#!/bin/bash
+# Restart the cockpit and the dock, and nothing else: open apps stay open.
+# They are ordinary programs that draw through the compositor, so they can
+# come and go while it runs. While working on them: distro/vm.sh reload.
+set -eu
+# Run from ssh, this shell does not know the desktop's display. The user's
+# systemd does: perkinsos-session told it.
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+	export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+	WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+	[ -n "$WAYLAND_DISPLAY" ] || { echo "No desktop is running."; exit 1; }
+	export WAYLAND_DISPLAY
+fi
+log=${XDG_STATE_HOME:-$HOME/.local/state}/perkinsos-desktop.log
+for program in perkinsos-wallpaper perkinsos-dock; do
+	# The dock starts your apps, and they pass its settings on, so the new
+	# one needs the old one's environment, not this shell's.
+	pid=$(pidof -s "$program" || true)
+	environment=()
+	if [ -n "$pid" ]; then
+		mapfile -d '' environment < "/proc/$pid/environ"
+		kill "$pid"
+		while kill -0 "$pid" 2> /dev/null; do sleep 0.05; done
+	else
+		mapfile -d '' environment < <(env -0)
+	fi
+	env -i "${environment[@]}" setsid "$program" >> "$log" 2>&1 < /dev/null &
+done
+sleep 1
+for program in perkinsos-wallpaper perkinsos-dock; do
+	pidof "$program" > /dev/null || { echo "$program did not start: see $log"; exit 1; }
+done
+echo "Reloaded the cockpit and the dock."

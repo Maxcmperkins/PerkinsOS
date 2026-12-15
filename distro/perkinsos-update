@@ -1,0 +1,111 @@
+#!/bin/bash
+# Update PerkinsOS itself: the compositor, cockpit, dock and tools. Ubuntu
+# updates everything else on its own (apt and snap, daily).
+#
+#   perkinsos-update                 get, build and install the newest version
+#   perkinsos-update --check         only say what is new
+#   perkinsos-update --rollback      go back to the version before
+#   perkinsos-update --branch NAME   follow another branch from now on
+#
+# It follows the branch main unless told otherwise. It keeps its own copy of
+# the repo, builds the same package as distro/Makefile does, and installs it
+# with apt. Then it runs the new migrations (perkinsos-migrate).
+#
+# A machine from before this script existed can run it out of a clone:
+#   git clone https://github.com/Maxcmperkins/PerkinsOS.git
+#   PerkinsOS/distro/perkinsos-update
+#
+# --rollback does not undo migrations. If the desktop does not start, log in
+# on a text console (Ctrl+Alt+F3) and run it there.
+set -eu
+REPO=${PERKINSOS_REPO:-https://github.com/Maxcmperkins/PerkinsOS.git}
+SRC=${XDG_DATA_HOME:-$HOME/.local/share}/perkinsos/source
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/perkinsos
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/perkinsos
+
+die() { echo "perkinsos-update: $*" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || die "run it as yourself, not with sudo"
+command -v git > /dev/null || die "git is missing: sudo apt install git"
+mkdir -p "$STATE" "$CONFIG"
+
+action=${1:-update}
+case "$action" in
+update | --check | --rollback) ;;
+--branch)
+	[ -n "${2:-}" ] || die "which branch?"
+	git ls-remote --exit-code --heads "$REPO" "$2" > /dev/null ||
+		die "cannot find a branch '$2' in $REPO"
+	echo "$2" > "$CONFIG/update-branch"
+	;;
+*) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
+branch=main
+[ ! -s "$CONFIG/update-branch" ] || branch=$(head -n 1 "$CONFIG/update-branch")
+
+# The version ends in the commit it was built from: 0~20261215.0520+gabc1234
+installed=$(dpkg-query -W -f '${Version}' perkinsos 2> /dev/null || true)
+installed_commit=${installed##*+g}
+
+[ -d "$SRC/.git" ] || git clone -q --no-checkout "$REPO" "$SRC"
+git -C "$SRC" fetch -q "$REPO" "+refs/heads/$branch:refs/remotes/origin/$branch" ||
+	die "cannot get branch '$branch' (is the network up?)"
+
+if [ "$action" = --rollback ]; then
+	[ -s "$STATE/previous-commit" ] || die "no earlier version noted"
+	target=$(cat "$STATE/previous-commit")
+else
+	target=refs/remotes/origin/$branch
+fi
+commit=$(git -C "$SRC" rev-parse --short=7 "$target^{commit}") ||
+	die "commit $target is not in the repo"
+# Nothing of yours is in this copy: it belongs to this script.
+git -C "$SRC" checkout -q --force --detach "$commit"
+git -C "$SRC" clean -qfdx -e distro/build
+[ -f "$SRC/distro/deb/control.in" ] ||
+	die "branch '$branch' is from before the package existed. Choose another: --branch NAME"
+version=$(make -s -C "$SRC/distro" version)
+
+if [ "$version" = "$installed" ]; then
+	echo "PerkinsOS is up to date ($version, branch $branch)."
+	# A migration that failed last time gets another go.
+	[ "$action" = --check ] || [ ! -x /usr/bin/perkinsos-migrate ] || perkinsos-migrate
+	exit 0
+fi
+if [ "$action" != --rollback ] && [ -n "$installed" ] &&
+		dpkg --compare-versions "$version" lt "$installed"; then
+	die "branch '$branch' ($version) is older than what is installed ($installed). Follow a newer one with --branch, or use --rollback."
+fi
+echo "Installed: ${installed:-nothing}"
+echo "Branch $branch: $version"
+git -C "$SRC" log --oneline "$installed_commit..$commit" 2> /dev/null | head -n 30 || true
+[ "$action" != --check ] || exit 0
+
+# What building needs. The USB image has it all already.
+missing=()
+for package in $(grep -v '^#' "$SRC/distro/build-packages" 2> /dev/null); do
+	dpkg -s "$package" > /dev/null 2>&1 || missing+=("$package")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+	sudo apt-get update -q
+	sudo apt-get install -y -q "${missing[@]}"
+fi
+
+log=$STATE/update.log
+echo "Building (log: $log)..."
+if ! make -C "$SRC/distro" deb VERSION="$version" > "$log" 2>&1; then
+	tail -n 20 "$log"
+	die "the build failed; nothing was changed"
+fi
+# apt reads the package as another user, who cannot see into your home.
+package=$(mktemp -d)
+trap 'rm -rf "$package"' EXIT
+chmod 755 "$package"
+cp "$SRC"/distro/build/deb/perkinsos_*.deb "$package/perkinsos.deb"
+sudo apt-get install -y -q --allow-downgrades "$package/perkinsos.deb"
+[ -z "$installed" ] || echo "$installed_commit" > "$STATE/previous-commit"
+
+# The new package's own copy. One old enough not to have it has no migrations.
+[ ! -x /usr/bin/perkinsos-migrate ] || /usr/bin/perkinsos-migrate
+echo "PerkinsOS is now $version."
+echo "Log out and in to use a new compositor. For the cockpit and dock alone,"
+echo "perkinsos-reload is enough, and keeps your apps open."

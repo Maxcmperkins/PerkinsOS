@@ -1,0 +1,52 @@
+#!/bin/bash
+# Make the first launch of each app after a boot quicker. Run by
+# perkinsos-preload.service: `load` at boot, `save` at shutdown.
+#
+# An app's first launch after a boot is slow for two reasons: its files come
+# off the stick in many small reads, which a stick is bad at, and a snap
+# (Spotify, Discord, Firefox) is compressed with xz, which is slow to unpack.
+# The second launch is quick because Linux keeps what it has read, unpacked,
+# in spare memory (the page cache).
+#
+# So at shutdown, note which program files are in that memory: those are
+# the ones you used. At the next boot, read them again in the background.
+# The first boot after installing this has no list yet, and is no faster.
+# Nothing is locked in memory: Linux drops it if an app needs the room.
+list=/var/lib/perkinsos/preload
+# Every file that could go on the list. Searching the disk for them takes
+# 20 seconds, so `load` does it in the background, not `save` at shutdown.
+all=/run/perkinsos-preload-all
+
+load() {
+	[ -s "$list" ] || { echo "No list yet: it is made at shutdown."; return; }
+	need=$(tr '\n' '\0' < "$list" | du -c --apparent-size -k --files0-from=- 2> /dev/null |
+		tail -n 1 | cut -f 1)
+	free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
+	if [ "$free" -lt $((need * 3 / 2)) ]; then
+		echo "Skipped: $((need / 1024)) MB to read, only $((free / 1024)) MB free."
+		return
+	fi
+	# Four at a time: each snap unpacks on one processor core.
+	tr '\n' '\0' < "$list" | xargs -0 -n 4 -P 4 cat > /dev/null 2>&1
+	echo "Read $((need / 1024)) MB in $SECONDS s."
+}
+
+case "${1:-}" in
+load)
+	load
+	# Files of 256 KB and up: programs and libraries, not icons.
+	find /snap/*/current/ /usr -type f -size +255k -print0 > "$all" 2> /dev/null
+	;;
+save)
+	[ -s "$all" ] || exit 0
+	mkdir -p "$(dirname "$list")"
+	# fincore says how much of each file is in memory; keep those with
+	# any. It prints "BYTES-IN-MEMORY PATH". After a snap updates, its
+	# files have new paths, and the old ones drop off the list.
+	xargs -0 fincore --bytes --raw --noheadings --output RES,FILE < "$all" 2> /dev/null |
+		awk '$1 > 0 { sub(/^[0-9]+ /, ""); print }' > "$list.new"
+	mv "$list.new" "$list"
+	echo "Noted $(wc -l < "$list") files."
+	;;
+*) echo "Usage: perkinsos-preload save|load"; exit 1 ;;
+esac

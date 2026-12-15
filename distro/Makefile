@@ -99,7 +99,8 @@ install:
 		install -D -m 0755 $(BUILD)/perkinsos-$$name $(DESTDIR)$(PREFIX)/bin/perkinsos-$$name || exit 1; \
 	done
 	install -D -m 0755 $(OVERLAY)/usr/bin/perkinsos-session $(DESTDIR)$(PREFIX)/bin/perkinsos-session
-	for name in start report lock volume brightness weather; do \
+	for name in start report lock volume brightness weather \
+			preload migrate update reload; do \
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$name > $(BUILD)/script || exit 1; \
 		install -D -m 0755 $(BUILD)/script $(DESTDIR)$(PREFIX)/bin/perkinsos-$$name || exit 1; \
 	done
@@ -132,6 +133,12 @@ install:
 		sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-$$unit \
 			> $(DESTDIR)$(PREFIX)/lib/systemd/user/perkinsos-$$unit || exit 1; \
 	done
+	# A system service, unlike the ones above, which belong to the session.
+	mkdir -p $(DESTDIR)$(PREFIX)/lib/systemd/system
+	sed 's|@PREFIX@|$(PREFIX)|g' perkinsos-preload.service \
+		> $(DESTDIR)$(PREFIX)/lib/systemd/system/perkinsos-preload.service
+	install -d $(DESTDIR)$(PREFIX)/share/perkinsos/migrations
+	install -m 0644 migrations/*.sh $(DESTDIR)$(PREFIX)/share/perkinsos/migrations/
 	install -D -m 0644 swaylock.config $(DESTDIR)$(PREFIX)/share/perkinsos/swaylock.config
 	install -D -m 0644 perkinsos-wifi.desktop \
 		$(DESTDIR)$(PREFIX)/share/applications/perkinsos-wifi.desktop
