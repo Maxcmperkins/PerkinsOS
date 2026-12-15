@@ -20,6 +20,9 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
+#include <wlr/types/wlr_idle_inhibit_v1.h>
+#include <wlr/types/wlr_idle_notify_v1.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
@@ -28,6 +31,7 @@
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
@@ -65,6 +69,9 @@ static const float title_focused[4] = {0.03f, 0.16f, 0.07f, 1.0f};
 static const float title_unfocused[4] = {0.02f, 0.07f, 0.04f, 1.0f};
 static const float fullscreen_backdrop[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 static const float close_background[4] = {0.05f, 0.24f, 0.11f, 1.0f};
+/* What covers everything while the screen is locked, until the lock
+ * program has drawn its own picture, and if it crashes. */
+static const float lock_background[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
 /* For brevity's sake, struct members are annotated where they are used. */
 enum tinywl_cursor_mode {
@@ -126,6 +133,31 @@ struct tinywl_server {
 	 * mind by sliding off before letting go. */
 	struct tinywl_toplevel *button_pressed;
 	enum titlebar_part pressed_part;
+
+	/* PerkinsOS: the list of open windows, offered to clients (the dock)
+	 * through wlr-foreign-toplevel-management. See toplevel_announce(). */
+	struct wlr_foreign_toplevel_manager_v1 *toplevel_manager;
+
+	/* PerkinsOS: screen locking (ext-session-lock). `locked` stays true
+	 * until the right password is given, even if the lock program dies;
+	 * `lock` is that program's lock object, NULL if it died. lock_tree is
+	 * in front of everything else and is only shown while locked. */
+	struct wlr_session_lock_manager_v1 *lock_manager;
+	struct wl_listener new_lock;
+	bool locked;
+	struct wlr_session_lock_v1 *lock;
+	struct wlr_scene_tree *lock_tree;
+	struct wl_listener lock_new_surface;
+	struct wl_listener lock_unlock;
+	struct wl_listener lock_destroy;
+
+	/* PerkinsOS: telling clients how long nobody has touched anything
+	 * (ext-idle-notify), and letting a video player say "someone is
+	 * watching" (idle-inhibit): how many are saying so now. */
+	struct wlr_idle_notifier_v1 *idle_notifier;
+	struct wlr_idle_inhibit_manager_v1 *inhibit_manager;
+	struct wl_listener new_inhibitor;
+	int inhibitors;
 
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_toplevel;
@@ -228,6 +260,13 @@ struct tinywl_toplevel {
 	 * list (at the back) and its app keeps running; focusing it again,
 	 * with Alt+Tab, shows it. */
 	bool minimized;
+	/* PerkinsOS: this window's entry in the list the dock sees, NULL while
+	 * it is not mapped, and what the dock can ask of it. */
+	struct wlr_foreign_toplevel_handle_v1 *handle;
+	struct wl_listener handle_activate;
+	struct wl_listener handle_minimize;
+	struct wl_listener handle_close;
+	struct wl_listener set_app_id;
 	struct wl_listener map;
 	struct wl_listener unmap;
 	struct wl_listener commit;
@@ -266,6 +305,19 @@ struct tinywl_keyboard {
 
 	struct wl_listener modifiers;
 	struct wl_listener key;
+	struct wl_listener destroy;
+};
+
+/* PerkinsOS: one screen's part of the lock program's picture. */
+struct tinywl_lock_surface {
+	struct tinywl_server *server;
+	struct wl_listener map;
+	struct wl_listener destroy;
+};
+
+/* PerkinsOS: a window that wants the screen kept on. */
+struct tinywl_inhibitor {
+	struct tinywl_server *server;
 	struct wl_listener destroy;
 };
 
@@ -425,6 +477,9 @@ static void toplevel_set_focused_look(struct tinywl_toplevel *toplevel,
 		wlr_scene_rect_set_color(toplevel->close_x[i], border);
 	}
 	wlr_scene_rect_set_color(toplevel->minimize_line, border);
+	if (toplevel->handle != NULL) {
+		wlr_foreign_toplevel_handle_v1_set_activated(toplevel->handle, focused);
+	}
 	if (toplevel->focused_look != focused) {
 		toplevel->focused_look = focused;
 		toplevel->title_changed = true;
@@ -530,6 +585,7 @@ static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 	if (toplevel->minimized) {
 		toplevel->minimized = false;
 		wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
+		wlr_foreign_toplevel_handle_v1_set_minimized(toplevel->handle, false);
 	}
 	/* PerkinsOS: before the raise below, so this window ends up above a
 	 * fullscreen one coming back to window_tree. */
@@ -577,7 +633,10 @@ static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 	/* PerkinsOS: while a layer surface (the launcher) holds the keyboard,
 	 * the window is still raised and marked active but typing keeps going
 	 * to the layer surface. Focus comes back in layer_surface_unmap(). */
-	if (keyboard != NULL && server->focused_layer == NULL) {
+	/* The same while the screen is locked: typing a password must never
+	 * end up in a window. Focus comes back in lock_unlock(). */
+	if (keyboard != NULL && server->focused_layer == NULL &&
+			!server->locked) {
 		wlr_seat_keyboard_notify_enter(seat, surface,
 			keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
 	}
@@ -668,6 +727,61 @@ static bool handle_keybinding(struct tinywl_server *server,
 	return true;
 }
 
+/* PerkinsOS: someone touched something, so the idle timers start again. */
+static void notify_activity(struct tinywl_server *server) {
+	wlr_idle_notifier_v1_notify_activity(server->idle_notifier, server->seat);
+}
+
+/* PerkinsOS: keys that work everywhere, with the screen locked too, and
+ * need no Alt: volume, brightness, play and pause, and changing to a text
+ * console. The work is done by small programs (distro/perkinsos-volume and
+ * so on), which also tell the cockpit what to show. */
+static bool handle_system_key(struct tinywl_server *server, xkb_keysym_t sym) {
+	/* Ctrl+Alt+F1 to F12 arrive as these. Each console asks for a login,
+	 * so this is no way round the lock; it is the way out if the desktop
+	 * is stuck. */
+	if (sym >= XKB_KEY_XF86Switch_VT_1 && sym <= XKB_KEY_XF86Switch_VT_12) {
+		if (server->session != NULL) {
+			wlr_session_change_vt(server->session,
+				sym - XKB_KEY_XF86Switch_VT_1 + 1);
+		}
+		return true;
+	}
+	switch (sym) {
+	case XKB_KEY_XF86AudioRaiseVolume:
+		spawn("perkinsos-volume up");
+		break;
+	case XKB_KEY_XF86AudioLowerVolume:
+		spawn("perkinsos-volume down");
+		break;
+	case XKB_KEY_XF86AudioMute:
+		spawn("perkinsos-volume mute");
+		break;
+	case XKB_KEY_XF86AudioMicMute:
+		spawn("perkinsos-volume mic-mute");
+		break;
+	case XKB_KEY_XF86MonBrightnessUp:
+		spawn("perkinsos-brightness up");
+		break;
+	case XKB_KEY_XF86MonBrightnessDown:
+		spawn("perkinsos-brightness down");
+		break;
+	case XKB_KEY_XF86AudioPlay:
+	case XKB_KEY_XF86AudioPause:
+		spawn("perkinsos-switch play");
+		break;
+	case XKB_KEY_XF86AudioNext:
+		spawn("perkinsos-switch next");
+		break;
+	case XKB_KEY_XF86AudioPrev:
+		spawn("perkinsos-switch previous");
+		break;
+	default:
+		return false;
+	}
+	return true;
+}
+
 static void keyboard_handle_key(
 		struct wl_listener *listener, void *data) {
 	/* This event is raised when a key is pressed or released. */
@@ -684,9 +798,23 @@ static void keyboard_handle_key(
 	int nsyms = xkb_state_key_get_syms(
 			keyboard->wlr_keyboard->xkb_state, keycode, &syms);
 
+	notify_activity(server);
+
 	bool handled = false;
 	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
-	if ((modifiers & WLR_MODIFIER_ALT) &&
+	bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+	for (int i = 0; i < nsyms && pressed && !handled; i++) {
+		handled = handle_system_key(server, syms[i]);
+		/* PerkinsOS: Super+L locks, as on Windows. */
+		if (!handled && !server->locked && (modifiers & WLR_MODIFIER_LOGO) &&
+				(syms[i] == XKB_KEY_l || syms[i] == XKB_KEY_L)) {
+			spawn("perkinsos-lock");
+			handled = true;
+		}
+	}
+	/* PerkinsOS: none of the Alt keys while locked: one of them quits the
+	 * compositor, another opens a terminal. */
+	if (!handled && !server->locked && (modifiers & WLR_MODIFIER_ALT) &&
 			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		/* If alt is held down and this button was _pressed_, we attempt to
 		 * process it as a compositor keybinding. */
@@ -904,7 +1032,7 @@ static void focus_most_recent(struct tinywl_server *server) {
 	}
 	/* While a layer surface (the launcher) holds the keyboard, leave it
 	 * there. */
-	if (server->focused_layer == NULL) {
+	if (server->focused_layer == NULL && !server->locked) {
 		wlr_seat_keyboard_notify_clear_focus(server->seat);
 	}
 }
@@ -921,6 +1049,7 @@ static void toplevel_minimize(struct tinywl_toplevel *toplevel) {
 	}
 	toplevel->minimized = true;
 	wlr_scene_node_set_enabled(&toplevel->scene_tree->node, false);
+	wlr_foreign_toplevel_handle_v1_set_minimized(toplevel->handle, true);
 	if (server->grabbed_toplevel == toplevel) {
 		reset_cursor_mode(server);
 	}
@@ -1043,6 +1172,7 @@ static void server_cursor_motion(struct wl_listener *listener, void *data) {
 	struct tinywl_server *server =
 		wl_container_of(listener, server, cursor_motion);
 	struct wlr_pointer_motion_event *event = data;
+	notify_activity(server);
 	/* The cursor doesn't move unless we tell it to. The cursor automatically
 	 * handles constraining the motion to the output layout, as well as any
 	 * special configuration applied for the specific input device which
@@ -1064,6 +1194,7 @@ static void server_cursor_motion_absolute(
 	struct tinywl_server *server =
 		wl_container_of(listener, server, cursor_motion_absolute);
 	struct wlr_pointer_motion_absolute_event *event = data;
+	notify_activity(server);
 	wlr_cursor_warp_absolute(server->cursor, &event->pointer->base, event->x,
 		event->y);
 	process_cursor_motion(server, event->time_msec);
@@ -1120,6 +1251,7 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct tinywl_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
+	notify_activity(server);
 	/* PerkinsOS: an Alt+drag is ours from press to release; the window
 	 * under the pointer never hears about either. */
 	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED &&
@@ -1193,6 +1325,7 @@ static void server_cursor_axis(struct wl_listener *listener, void *data) {
 	struct tinywl_server *server =
 		wl_container_of(listener, server, cursor_axis);
 	struct wlr_pointer_axis_event *event = data;
+	notify_activity(server);
 	/* Notify the client with pointer focus of the axis event. */
 	wlr_seat_pointer_notify_axis(server->seat,
 			event->time_msec, event->orientation, event->delta,
@@ -1339,6 +1472,24 @@ static void toplevel_fill_usable_area(struct tinywl_toplevel *toplevel) {
 		output->usable_area.width, output->usable_area.height - th);
 }
 
+/* PerkinsOS: a locked screen changed size: so must the lock program's
+ * picture on it. */
+static void lock_resize(struct tinywl_output *output) {
+	struct tinywl_server *server = output->server;
+	if (server->lock == NULL) {
+		return;
+	}
+	struct wlr_session_lock_surface_v1 *surface;
+	wl_list_for_each(surface, &server->lock->surfaces, link) {
+		if (surface->output == output->wlr_output) {
+			int width, height;
+			wlr_output_effective_resolution(output->wlr_output,
+				&width, &height);
+			wlr_session_lock_surface_v1_configure(surface, width, height);
+		}
+	}
+}
+
 /* PerkinsOS: a screen changed. If its size did (a new mode, scale or
  * rotation), everything sized to it follows: the wallpaper rectangle,
  * the layer surfaces (arrange_layers() sends the cockpit and the dock
@@ -1354,6 +1505,7 @@ static void output_commit(struct wl_listener *listener, void *data) {
 	wlr_output_effective_resolution(output->wlr_output, &width, &height);
 	wlr_scene_rect_set_size(output->wallpaper, width, height);
 	arrange_layers(output);
+	lock_resize(output);
 	struct tinywl_toplevel *toplevel;
 	wl_list_for_each(toplevel, &output->server->toplevels, link) {
 		if (toplevel->fullscreen) {
@@ -1512,7 +1664,7 @@ static void layer_surface_map(struct wl_listener *listener, void *data) {
 	if (wants_keyboard && above_windows) {
 		server->focused_layer = l;
 		struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
-		if (keyboard != NULL) {
+		if (keyboard != NULL && !server->locked) {
 			wlr_seat_keyboard_notify_enter(server->seat, ls->surface,
 				keyboard->keycodes, keyboard->num_keycodes,
 				&keyboard->modifiers);
@@ -1531,7 +1683,9 @@ static void layer_surface_unmap(struct wl_listener *listener, void *data) {
 	 * had it before (the list is in focus order, so that's the first). */
 	if (server->focused_layer == l) {
 		server->focused_layer = NULL;
-		wlr_seat_keyboard_notify_clear_focus(server->seat);
+		if (!server->locked) {
+			wlr_seat_keyboard_notify_clear_focus(server->seat);
+		}
 		focus_most_recent(server);
 	}
 }
@@ -1790,6 +1944,70 @@ static void server_new_decoration(struct wl_listener *listener, void *data) {
 	toplevel_update_borders(toplevel);
 }
 
+/*
+ * PerkinsOS: the list of windows (wlr-foreign-toplevel-management).
+ *
+ * xdg-shell only lets a program know about its own windows. This protocol
+ * lets a trusted one, our dock, see all of them: for each window there is a
+ * "handle" with its name, its app id and whether it is minimised or has
+ * focus. The dock can ask for a window to be focused, minimised or closed,
+ * and the request arrives here as a signal on the handle.
+ */
+static void handle_request_activate(struct wl_listener *listener, void *data) {
+	struct tinywl_toplevel *toplevel =
+		wl_container_of(listener, toplevel, handle_activate);
+	focus_toplevel(toplevel); /* shows it again if it was minimised */
+}
+
+static void handle_request_minimize(struct wl_listener *listener, void *data) {
+	struct tinywl_toplevel *toplevel =
+		wl_container_of(listener, toplevel, handle_minimize);
+	const struct wlr_foreign_toplevel_handle_v1_minimized_event *event = data;
+	if (event->minimized) {
+		toplevel_minimize(toplevel);
+	} else {
+		focus_toplevel(toplevel);
+	}
+}
+
+static void handle_request_close(struct wl_listener *listener, void *data) {
+	struct tinywl_toplevel *toplevel =
+		wl_container_of(listener, toplevel, handle_close);
+	wlr_xdg_toplevel_send_close(toplevel->xdg_toplevel);
+}
+
+/* Put a window in the list. When it maps, not when it is created: before
+ * that it has nothing to show, and often no name yet. */
+static void toplevel_announce(struct tinywl_toplevel *toplevel) {
+	struct tinywl_server *server = toplevel->server;
+	struct wlr_foreign_toplevel_handle_v1 *handle =
+		wlr_foreign_toplevel_handle_v1_create(server->toplevel_manager);
+	toplevel->handle = handle;
+	if (toplevel->xdg_toplevel->title != NULL) {
+		wlr_foreign_toplevel_handle_v1_set_title(handle,
+			toplevel->xdg_toplevel->title);
+	}
+	if (toplevel->xdg_toplevel->app_id != NULL) {
+		wlr_foreign_toplevel_handle_v1_set_app_id(handle,
+			toplevel->xdg_toplevel->app_id);
+	}
+	toplevel->handle_activate.notify = handle_request_activate;
+	wl_signal_add(&handle->events.request_activate, &toplevel->handle_activate);
+	toplevel->handle_minimize.notify = handle_request_minimize;
+	wl_signal_add(&handle->events.request_minimize, &toplevel->handle_minimize);
+	toplevel->handle_close.notify = handle_request_close;
+	wl_signal_add(&handle->events.request_close, &toplevel->handle_close);
+}
+
+/* Take it out again; the dock is told that the window closed. */
+static void toplevel_withdraw(struct tinywl_toplevel *toplevel) {
+	wl_list_remove(&toplevel->handle_activate.link);
+	wl_list_remove(&toplevel->handle_minimize.link);
+	wl_list_remove(&toplevel->handle_close.link);
+	wlr_foreign_toplevel_handle_v1_destroy(toplevel->handle);
+	toplevel->handle = NULL;
+}
+
 static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	/* Called when the surface is mapped, or ready to display on-screen. */
 	struct tinywl_toplevel *toplevel = wl_container_of(listener, toplevel, map);
@@ -1813,6 +2031,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
 
 	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
+	toplevel_announce(toplevel); /* before focusing, which updates it */
 
 	focus_toplevel(toplevel);
 }
@@ -1827,6 +2046,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 
 	wl_list_remove(&toplevel->link);
+	toplevel_withdraw(toplevel);
 
 	/* PerkinsOS: xdg-shell says a window that unmaps forgets its state. If
 	 * it is shown again, it asks again. */
@@ -1884,6 +2104,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&toplevel->request_minimize.link);
 	wl_list_remove(&toplevel->request_fullscreen.link);
 	wl_list_remove(&toplevel->set_title.link);
+	wl_list_remove(&toplevel->set_app_id.link);
 	/* PerkinsOS: wlroots destroys the decoration object when the window
 	 * goes, but after this function has freed toplevel. Stop listening
 	 * now, or decoration_destroy() would write to freed memory. */
@@ -2010,6 +2231,19 @@ static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
 	if (toplevel_has_titlebar(toplevel)) {
 		toplevel_update_title(toplevel);
 	}
+	if (toplevel->handle != NULL && toplevel->xdg_toplevel->title != NULL) {
+		wlr_foreign_toplevel_handle_v1_set_title(toplevel->handle,
+			toplevel->xdg_toplevel->title);
+	}
+}
+
+static void xdg_toplevel_set_app_id(struct wl_listener *listener, void *data) {
+	struct tinywl_toplevel *toplevel =
+		wl_container_of(listener, toplevel, set_app_id);
+	if (toplevel->handle != NULL && toplevel->xdg_toplevel->app_id != NULL) {
+		wlr_foreign_toplevel_handle_v1_set_app_id(toplevel->handle,
+			toplevel->xdg_toplevel->app_id);
+	}
 }
 
 static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
@@ -2098,6 +2332,8 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_toplevel->events.request_fullscreen, &toplevel->request_fullscreen);
 	toplevel->set_title.notify = xdg_toplevel_set_title;
 	wl_signal_add(&xdg_toplevel->events.set_title, &toplevel->set_title);
+	toplevel->set_app_id.notify = xdg_toplevel_set_app_id;
+	wl_signal_add(&xdg_toplevel->events.set_app_id, &toplevel->set_app_id);
 }
 
 static void xdg_popup_commit(struct wl_listener *listener, void *data) {
@@ -2164,6 +2400,167 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
 
 	popup->destroy.notify = xdg_popup_destroy;
 	wl_signal_add(&xdg_popup->events.destroy, &popup->destroy);
+}
+
+/*
+ * PerkinsOS: locking the screen (ext-session-lock).
+ *
+ * A lock program (swaylock) asks for a lock. From that moment we show
+ * nothing but a black rectangle, and on it the pictures the program makes,
+ * one per screen; and only they get the keyboard and the mouse. The program
+ * checks the password, not us, and then asks to unlock.
+ *
+ * Why a protocol of its own, and not just a big window on top: if a window
+ * crashes, what was under it shows. Here, if the lock program crashes the
+ * screen stays black and locked, because `locked` is ours. We start another.
+ */
+
+/* Give the keyboard to the lock program, if it has drawn something. */
+static void lock_focus(struct tinywl_server *server) {
+	struct wlr_session_lock_surface_v1 *surface;
+	wl_list_for_each(surface, &server->lock->surfaces, link) {
+		if (!surface->surface->mapped) {
+			continue;
+		}
+		struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
+		if (keyboard != NULL) {
+			wlr_seat_keyboard_notify_enter(server->seat, surface->surface,
+				keyboard->keycodes, keyboard->num_keycodes,
+				&keyboard->modifiers);
+		}
+		return;
+	}
+}
+
+static void lock_surface_map(struct wl_listener *listener, void *data) {
+	struct tinywl_lock_surface *l = wl_container_of(listener, l, map);
+	lock_focus(l->server);
+}
+
+static void lock_surface_destroy(struct wl_listener *listener, void *data) {
+	struct tinywl_lock_surface *l = wl_container_of(listener, l, destroy);
+	wl_list_remove(&l->map.link);
+	wl_list_remove(&l->destroy.link);
+	free(l);
+}
+
+/* The lock program made a picture for one screen: show it there. wlroots
+ * takes its scene nodes away again when it is destroyed. */
+static void lock_new_surface(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server =
+		wl_container_of(listener, server, lock_new_surface);
+	struct wlr_session_lock_surface_v1 *lock_surface = data;
+
+	struct tinywl_lock_surface *l = calloc(1, sizeof(*l));
+	l->server = server;
+	l->map.notify = lock_surface_map;
+	wl_signal_add(&lock_surface->surface->events.map, &l->map);
+	l->destroy.notify = lock_surface_destroy;
+	wl_signal_add(&lock_surface->events.destroy, &l->destroy);
+
+	struct wlr_scene_tree *tree = wlr_scene_subsurface_tree_create(
+		server->lock_tree, lock_surface->surface);
+	struct wlr_box box;
+	wlr_output_layout_get_box(server->output_layout, lock_surface->output,
+		&box);
+	wlr_scene_node_set_position(&tree->node, box.x, box.y);
+	wlr_session_lock_surface_v1_configure(lock_surface, box.width, box.height);
+}
+
+/* The right password was given. */
+static void lock_unlock(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server =
+		wl_container_of(listener, server, lock_unlock);
+	server->locked = false;
+	wlr_scene_node_set_enabled(&server->lock_tree->node, false);
+	wlr_seat_keyboard_notify_clear_focus(server->seat);
+	wlr_seat_pointer_clear_focus(server->seat);
+	/* The keyboard goes back to whatever had it: the launcher if it is
+	 * open, or the last window used. */
+	if (server->focused_layer != NULL) {
+		struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
+		if (keyboard != NULL) {
+			wlr_seat_keyboard_notify_enter(server->seat,
+				server->focused_layer->layer_surface->surface,
+				keyboard->keycodes, keyboard->num_keycodes,
+				&keyboard->modifiers);
+		}
+	} else {
+		focus_most_recent(server);
+	}
+}
+
+/* The lock object is gone: after unlocking, or because the program died. */
+static void lock_destroy(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server =
+		wl_container_of(listener, server, lock_destroy);
+	wl_list_remove(&server->lock_new_surface.link);
+	wl_list_remove(&server->lock_unlock.link);
+	wl_list_remove(&server->lock_destroy.link);
+	server->lock = NULL;
+	if (server->locked) {
+		wlr_log(WLR_ERROR, "the lock program died: still locked");
+		/* Wait a moment, so that one that always crashes does not keep
+		 * the machine busy. */
+		spawn("sleep 1; perkinsos-lock");
+	}
+}
+
+static void server_new_lock(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server = wl_container_of(listener, server, new_lock);
+	struct wlr_session_lock_v1 *lock = data;
+	if (server->lock != NULL) {
+		/* Somebody is already doing it. The protocol's way to say no. */
+		wlr_session_lock_v1_destroy(lock);
+		return;
+	}
+	server->lock = lock;
+	server->lock_new_surface.notify = lock_new_surface;
+	wl_signal_add(&lock->events.new_surface, &server->lock_new_surface);
+	server->lock_unlock.notify = lock_unlock;
+	wl_signal_add(&lock->events.unlock, &server->lock_unlock);
+	server->lock_destroy.notify = lock_destroy;
+	wl_signal_add(&lock->events.destroy, &server->lock_destroy);
+
+	server->locked = true;
+	server->button_pressed = NULL;
+	reset_cursor_mode(server); /* drop a window being dragged */
+	/* An open menu has a "grab": until it closes, its app gets every key
+	 * and click, whatever we focus. Close it, or the password would be
+	 * typed into that app. */
+	wlr_seat_pointer_end_grab(server->seat);
+	wlr_seat_keyboard_end_grab(server->seat);
+	wlr_seat_keyboard_notify_clear_focus(server->seat);
+	wlr_seat_pointer_clear_focus(server->seat);
+	wlr_scene_node_set_enabled(&server->lock_tree->node, true);
+	/* "It is locked": the next frame drawn has none of the desktop in it.
+	 * swaylock -f waits for this, so that the machine can go to sleep. */
+	wlr_session_lock_v1_send_locked(lock);
+}
+
+/* PerkinsOS: idle-inhibit. A video player holds an inhibitor while it
+ * plays, and the idle timers stand still while there is any. */
+static void inhibitor_destroy(struct wl_listener *listener, void *data) {
+	struct tinywl_inhibitor *inhibitor =
+		wl_container_of(listener, inhibitor, destroy);
+	struct tinywl_server *server = inhibitor->server;
+	server->inhibitors--;
+	wlr_idle_notifier_v1_set_inhibited(server->idle_notifier,
+		server->inhibitors > 0);
+	wl_list_remove(&inhibitor->destroy.link);
+	free(inhibitor);
+}
+
+static void server_new_inhibitor(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server =
+		wl_container_of(listener, server, new_inhibitor);
+	struct wlr_idle_inhibitor_v1 *wlr_inhibitor = data;
+	struct tinywl_inhibitor *inhibitor = calloc(1, sizeof(*inhibitor));
+	inhibitor->server = server;
+	inhibitor->destroy.notify = inhibitor_destroy;
+	wl_signal_add(&wlr_inhibitor->events.destroy, &inhibitor->destroy);
+	server->inhibitors++;
+	wlr_idle_notifier_v1_set_inhibited(server->idle_notifier, true);
 }
 
 int main(int argc, char *argv[]) {
@@ -2273,6 +2670,14 @@ int main(int argc, char *argv[]) {
 	server.fullscreen_tree = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] =
 		wlr_scene_tree_create(&server.scene->tree);
+	/* Last, so in front of everything. The black behind the lock picture
+	 * is far bigger than any arrangement of screens, so that a screen
+	 * plugged in while locked is covered from its first frame. */
+	server.lock_tree = wlr_scene_tree_create(&server.scene->tree);
+	struct wlr_scene_rect *cover = wlr_scene_rect_create(server.lock_tree,
+		65536, 65536, lock_background);
+	wlr_scene_node_set_position(&cover->node, -32768, -32768);
+	wlr_scene_node_set_enabled(&server.lock_tree->node, false);
 
 	/* Set up xdg-shell version 3. The xdg-shell is a Wayland protocol which is
 	 * used for application windows. For more detail on shells, refer to
@@ -2301,6 +2706,18 @@ int main(int argc, char *argv[]) {
 	server.new_layer_surface.notify = server_new_layer_surface;
 	wl_signal_add(&server.layer_shell->events.new_surface,
 		&server.new_layer_surface);
+
+	/* PerkinsOS: the window list for the dock, locking, and idle times. */
+	server.toplevel_manager =
+		wlr_foreign_toplevel_manager_v1_create(server.wl_display);
+	server.lock_manager = wlr_session_lock_manager_v1_create(server.wl_display);
+	server.new_lock.notify = server_new_lock;
+	wl_signal_add(&server.lock_manager->events.new_lock, &server.new_lock);
+	server.idle_notifier = wlr_idle_notifier_v1_create(server.wl_display);
+	server.inhibit_manager = wlr_idle_inhibit_v1_create(server.wl_display);
+	server.new_inhibitor.notify = server_new_inhibitor;
+	wl_signal_add(&server.inhibit_manager->events.new_inhibitor,
+		&server.new_inhibitor);
 
 	/*
 	 * Creates a cursor, which is a wlroots utility for tracking the cursor
@@ -2397,6 +2814,8 @@ int main(int argc, char *argv[]) {
 	wl_list_remove(&server.new_xdg_popup.link);
 	wl_list_remove(&server.new_layer_surface.link);
 	wl_list_remove(&server.new_decoration.link);
+	wl_list_remove(&server.new_lock.link);
+	wl_list_remove(&server.new_inhibitor.link);
 
 	wl_list_remove(&server.cursor_motion.link);
 	wl_list_remove(&server.cursor_motion_absolute.link);
