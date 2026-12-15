@@ -43,7 +43,13 @@ Two protocols describe what clients can ask for:
 - **xdg-shell**: "I am an application window." The compositor chooses position; the client may ask to be moved, resized, maximized or closed.
 - **wlr-layer-shell**: "Pin me to this edge, on this layer, and reserve this much space." `arrange_layers()` answers every such request for a screen and computes `usable_area`, the part of the screen left for windows. Maximize fills `usable_area`, which is why a maximized window stops at the dock.
 
-Both use the same handshake: the client commits with no buffer, the compositor replies with a **configure** event carrying a size, the client acknowledges and attaches a buffer of that size.
+Three more are for trusted programs rather than apps:
+
+- **wlr-foreign-toplevel-management**: the list of open windows. The dock gets a handle for each, with its app id and whether it is minimised or in use, and can ask for it to be focused or minimised.
+- **ext-session-lock**: a lock program asks to lock; from then on only its surfaces are drawn or get input. The compositor keeps the lock, not the program, so a crash leaves the screen black, not open.
+- **ext-idle-notify**: "tell me when nobody has touched anything for 5 minutes."
+
+Both of the first two use the same handshake: the client commits with no buffer, the compositor replies with a **configure** event carrying a size, the client acknowledges and attaches a buffer of that size.
 
 ## The clients
 
@@ -53,6 +59,8 @@ Both use the same handshake: the client commits with no buffer, the compositor r
 - `dispatch_with_timeout()`: one step of the Wayland event loop with a timeout, so a client can also wake on a timer (the dock's clock, System Info's refresh).
 - `apps.h`: the list of apps shown by both the dock and the launcher.
 - `theme.h`: the HUD colours, font and line weight used by every client.
+
+The dock and launcher only talk to the compositor. The cockpit also shows the network, music, volume and night, and gets them from small files: programs in `distro/` ask NetworkManager and the rest, which can take seconds, and write `name=value` lines; `shell/wallpaper/status.c` reads them, which takes microseconds. A frame never waits.
 
 The wallpaper is the one client that animates. It never draws on its own timer: after each frame it asks the compositor for a **frame callback** and draws the next frame when that arrives. It times its own drawing and spaces frames out so that it never uses more than 45% of one CPU core, up to 30 frames a second. The compositor only sends frame callbacks to visible surfaces, so a wallpaper hidden behind a maximized window stops drawing. It alternates between two buffers so it never draws into the one the compositor is showing. Its radar and RWR read the process list from `/proc` every two seconds.
 

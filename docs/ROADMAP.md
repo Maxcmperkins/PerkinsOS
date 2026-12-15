@@ -89,6 +89,8 @@ The services every desktop app assumes are there.
 - *Locking:* `perkinsos-lock` (swaylock in the HUD's colours) and `perkinsos-idle.service` (swayidle: after 5 minutes, and before sleep). Skipped until the compositor offers `ext-session-lock` and `ext-idle-notify`. `distro/test-lock.sh` runs in CI and skips itself until then; `STRICT=1` makes it fail. Plain Sway passes it, so a failure is ours.
 - *Volume and brightness:* `perkinsos-volume up|down|mute|mic-mute` and `perkinsos-brightness up|down`, for key bindings. Volume is tested in the VM; brightness is not (a VM has no backlight).
 
+**Connected (15 Dec 2026), on Ubuntu:** the compositor speaks `ext-session-lock`, `ext-idle-notify` and idle-inhibit, so the two above work, and binds the volume, brightness and music keys. Tested in the VM: `distro/test-lock.sh` passes; wrong and right passwords; locking by key, when idle, and with a menu open (which took the keyboard until that was fixed); killing swaylock. Not tested: sleep and the lid, and brightness, which need the laptop. Left in M3: XWayland.
+
 ### M4. Boot the laptop from a USB stick (L)
 
 Stage 2 of the plan. First contact with real hardware: MSI Prestige 14 AI Studio, Intel Arc graphics, Intel BE200 wifi.
@@ -166,10 +168,10 @@ Looked at 15 Dec 2026. What is worth taking from each, and what is not.
 **Order:**
 
 1. Updates and migrations (done).
-2. The dock shows what is open and brings minimised windows back.
-3. Services for network, Bluetooth and sound; then the quick switches that read them.
-4. Lock screen.
-5. Volume and brightness tape; day and night sky.
+2. The dock shows what is open and brings minimised windows back (done).
+3. Services for network, Bluetooth and sound; then the quick switches that read them (done: the COMMS page).
+4. Lock screen (done).
+5. Volume and brightness tape; day and night sky (done).
 6. Settings files, reread when they change; then the Settings page.
 
 ## What I do not have to write

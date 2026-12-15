@@ -47,11 +47,13 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Alt+Enter | Open a terminal |
 | Alt+Q | Close the focused window |
 | Alt+Tab, or Alt+F1 | Switch to the next window, minimised ones included |
+| Super+L | Lock the screen. It also locks after 5 minutes, and before sleep |
+| Volume, brightness and music keys | What they say; the HUD shows volume and brightness as a tape |
 | Alt+left-drag | Move the window under the pointer, from anywhere in it |
 | Alt+right-drag | Resize the window under the pointer, from the corner nearest the pointer |
 | Alt+Shift+Escape | Quit the compositor |
 
-Click a window to focus it. Drag a title bar to move a window. To shut down or restart, open the launcher and type "shut" or "restart".
+Click a window to focus it. Drag a title bar to move a window. A lamp on each dock button shows how its app is doing: green is open, a long bright bar is the window in use, amber is minimised, and no lamp is not running. A click starts the app or brings its window back, a click on the one in use minimises it, and the middle button opens another window. To shut down or restart, open the launcher and type "shut" or "restart".
 
 On a system with installed apps (see "On Ubuntu" below), the launcher lists every app that has a `.desktop` file, and any app named in `~/.config/perkinsos/pinned` gets a button on the dock and in the cockpit.
 
@@ -59,12 +61,14 @@ The cockpit is live:
 
 - **Buttons** round the centre display start apps, like the dock's buttons. Each has its name lit on the glass beside it, as on a real cockpit screen, and lights up under the pointer.
 
+- **COMMS**, the last of those buttons, opens a page with switches for Wi-Fi, Bluetooth and airplane mode, what is playing, with previous, pause and next, and LOCK.
+
 - **Radar** (left screen): every contact is a running program. Older programs sit near the centre; one you have just started appears at the edge. Bigger dots use more memory. Hover a contact to see what it is in the data display between the screens; click to lock it and keep its name, PID, memory and CPU there. Click again to break the lock.
 - **RWR** (right screen): every symbol is a program using the CPU right now, labelled with the first two letters of its name. The busier it is, the closer to the centre; the busiest gets a diamond.
 
 - **Dials** (on a wide screen): CPU, memory, load average and number of running programs. Beside them, four small standby gauges show the flight: speed, altitude, heading and climb rate.
 
-The flight (heading, speed, altitude, and the standby gauges that show it) is a simulation; the radar, RWR and dials are real data from `/proc`.
+The flight (heading, speed, altitude, and the standby gauges that show it) is a simulation; the radar, RWR and dials are real data from `/proc`. Night falls when the sun sets where you are, if the weather fetcher is on (`distro/perkinsos-weather`); otherwise it is always day.
 
 ### Frame rate
 
@@ -142,7 +146,8 @@ Since then: the cockpit, and the start of a longer goal, using PerkinsOS in plac
   - [x] Fullscreen
 - [ ] XWayland, for apps that only speak X11 (Steam, IntelliJ, PyCharm)
 - [ ] Draw with the graphics card
-- [ ] Lock screen, notifications, sound, login
+- [x] Lock screen, notifications, sound, login
+  - [x] Lock screen (`ext-session-lock`, with swaylock), also when idle
   - [x] Notifications in the HUD style, sound, saved passwords, password prompts
   - [x] Login screen (greetd and tuigreet)
 - [ ] Boot my laptop from a USB stick
@@ -169,17 +174,16 @@ Ideas parked here so they don't derail the plan. The long-term goal, running rea
 - Try building the USB image with [mkosi](https://github.com/systemd/mkosi): one evening, in a branch. Switch if it gives a stick that boots and grows its root partition from a config file instead of `distro/usb.sh`. If not, drop it, and note which parts of `usb.sh` are really unusual
 - Read how Pop!_OS does two things before settling on GRUB for good: systemd-boot, and "Refresh" (reinstall the system, keep your files)
 - A Settings page on the cockpit's centre display
-- Quick switches in the cockpit, like Windows' quick settings: now-playing with play/skip (MPRIS over D-Bus, what `playerctl` uses), Wi-Fi (NetworkManager), Bluetooth (BlueZ; not on the stick yet), airplane mode (`rfkill`), energy saver (`power-profiles-daemon`). Cockpit names: RADIO, COMM, DATALINK, a guarded switch, FUEL
+- Energy saver (`power-profiles-daemon`) as a fourth switch on the COMMS page
 - A weather readout on the HUD (temperature, wind) from the same file as the real weather below
 - Eject to shut down: the PULL TO EJECT handle shuts the machine down, with a canopy flash, a shake and a fade to white first
-- Day and night: a dark sky with stars and green instrument lighting at night, orange light on the canopy frame at sunset (`is_day` from the weather file)
+- Orange light on the canopy frame at sunset
 - The battery as a FUEL dial, with a BINGO FUEL caution light under 20% (M4's battery level, in the cockpit's style)
 - Windows open with a scan-line wipe or fade (scene buffers have their own opacity) and shrink into their dock button when minimised
 - Notifications flash the MASTER CAUTION light on the panel
-- Volume and brightness shown as a tape on the HUD, like the altitude tape, while the keys are pressed (M3's volume keys)
-- The lock screen as the canopy closing (with M3's `ext-session-lock`)
+- The lock screen as the canopy closing, in place of swaylock
 - A budget for the cockpit: at most 30 frames a second (now), fewer on battery, none when covered; measured on the laptop in watts, with and without the cockpit
 - For every animation: ask for frames only while something moves, or the VM without a GPU draws on the CPU for nothing
 - Title bars for GTK apps too (they draw their own: GTK does not speak `xdg-decoration`)
 - Multiple screens: layer surfaces and maximize currently assume the first one
-- Real weather outside the jet: the cloud deck matches the real cloud cover where I am. A fetcher (systemd timer, Open-Meteo, location from a config file) writes a small weather file; the wallpaper reads it and sets the sea/cloud threshold in `sky.c` to the matching percentile of the cloud texture. The fetcher is written (`distro/perkinsos-weather`, off until you make its config file); the wallpaper does not read the file yet. Later: rain on the canopy, night sky, wind speed
+- Real weather outside the jet: the cloud deck matches the real cloud cover where I am. A fetcher (systemd timer, Open-Meteo, location from a config file) writes a small weather file; the wallpaper reads it and sets the sea/cloud threshold in `sky.c` to the matching percentile of the cloud texture. The fetcher is written (`distro/perkinsos-weather`, off until you make its config file). It reads only `is_day` so far, for the night sky. Later: rain on the canopy, wind speed
