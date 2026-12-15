@@ -1,6 +1,6 @@
 # CLAUDE.md — PerkinsOS
 
-This is a learning project and a portfolio piece. Max must be able to explain every line of the compositor and shell in an interview. Optimise for his understanding, not speed.
+This is a learning project and a portfolio piece. Optimise for understanding, not speed.
 
 ## Ownership rules
 
@@ -8,11 +8,6 @@ This is a learning project and a portfolio piece. Max must be able to explain ev
 - `buildroot/`, `distro/`, `ci/`, `Makefile`, tooling — **Claude may write and edit freely.** Explain non-obvious choices in a short comment or the commit message.
 - `docs/` — Claude may draft; Max edits the final wording.
 
-## When reviewing Max's code
-
-- Point out bugs and protocol misuse directly; don't soften.
-- Ask what he expects to happen before explaining what actually happens.
-- Prefer one concrete next step over a list of ten.
 
 ## Project facts
 
